@@ -15,6 +15,26 @@ chunk_min_size = (
     10  # as long as the chunks do not get smaller than this (in meters) .
 )
 
+# OSM lifecycle prefixes: "abandoned:aeroway=airstrip" is a former strip,
+# not an airport (#161, upstream oscarpilote #289). Airfields tagged
+# aeroway=aerodrome with abandoned=yes or disused=yes stay airports: the
+# strip is there and flat (many WWII fields of the Pacific tiles).
+LIFECYCLE_PREFIXES = ("abandoned", "disused", "was", "razed", "demolished",
+                      "removed", "destroyed", "historic", "construction",
+                      "proposed")
+
+
+def is_aerodrome_tags(tags):
+    """An airport or airstrip by its tags. Any key counts, as before (some
+    airports carry the value under another key than aeroway), except a
+    lifecycle-prefixed one."""
+    return any(
+        v in ("aerodrome", "airstrip")
+        and k.split(":", 1)[0] not in LIFECYCLE_PREFIXES
+        for (k, v) in tags.items()
+    )
+
+
 ################################################################################
 def is_airstrip_line(airport_layer, wayid):
     """An aeroway=airstrip way that is not closed: the strip's centre line
@@ -37,10 +57,7 @@ def discover_airport_names(airport_layer, dico_airports):
         for osmid in (
             x
             for x in airport_layer.dicosmtags[osmtype]
-            if (
-                "aerodrome" in airport_layer.dicosmtags[osmtype][x].values()
-                or "airstrip" in airport_layer.dicosmtags[osmtype][x].values()
-            )
+            if is_aerodrome_tags(airport_layer.dicosmtags[osmtype][x])
             and not (osmtype == "w" and is_airstrip_line(airport_layer, x))
         ):
             key = None
