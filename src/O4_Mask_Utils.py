@@ -246,8 +246,10 @@ def build_masks(tile, for_imagery=False):
 
         if not (blured_mask.max() == 0 or blured_mask.min() == 255):
             mask_im = Image.fromarray(blured_mask)
-            mask_im.save(os.path.join(
-                dest_dir, FNAMES.legacy_mask(til_x, til_y)))
+            # Atomic: step 3 reads the masks in a later run (#165).
+            FNAMES.write_atomic(
+                os.path.join(dest_dir, FNAMES.legacy_mask(til_x, til_y)),
+                mask_im.save)
             del blured_mask
             
             # Distance masks for bathymetry cut-off
@@ -264,8 +266,9 @@ def build_masks(tile, for_imagery=False):
                 dist_array = numpy.minimum(-numpy.minimum(dist_array, 0), 255)
                 dist_array = dist_array.astype(numpy.uint8)
                 masks_im = Image.fromarray(dist_array)
-                masks_im.save(os.path.join(
-                    dest_dir, FNAMES.distance_mask(til_x, til_y)))
+                FNAMES.write_atomic(
+                    os.path.join(dest_dir, FNAMES.distance_mask(til_x, til_y)),
+                    masks_im.save)
                 UI.vprint(1, "   Created", FNAMES.legacy_mask(til_x, til_y),
                 "and", FNAMES.distance_mask(til_x, til_y))
             else:

@@ -96,6 +96,26 @@ def write_text_atomic(path, text, backup=None):
         raise
 
 
+def write_atomic(path, write):
+    """Write a file that a later run reads so it is never left cut (#165).
+
+    write(tmp) writes the content to the temporary name given; the file
+    then replaces path in one step. On an error the temporary file goes
+    and an existing file at path stays as it was. The name keeps the
+    extension, so PIL's save() picks the right format.
+    """
+    tmp = temp_path_for(path)
+    try:
+        write(tmp)
+        finish_temp_file(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def resource_path(relative_path):
     """Get absolute path to resource."""
     # Required for using pyinstaller
