@@ -233,7 +233,7 @@ something.
   (mesh comparison of 29 Custom Scenery packs with
   `tools\mesh_compare.py`). It found #158 (19 tiles flat at 0 m), fixed
   2026-12-07; those tiles are rebuilt from
-  `batchesix158_2026-12-07.txt`.
+  `batches\fix158_2026-12-07.txt`.
 - `dev` = `test` (2026-12-07), pushed: issues #1-#158 fixed (902 unit
   tests, regression PASS on 5a22a0f_frozen, sims 15/15; GUI smoke 7/7
   last run 2026-11-27).
