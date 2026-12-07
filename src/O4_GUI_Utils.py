@@ -232,7 +232,9 @@ class Ortho4XP_GUI(tk.Tk):
         self.lat_entry.grid(row=0, column=1, padx=5, pady=5, sticky=W)
 
         self.lon = tk.StringVar()
-        self.lat.trace_add("write", self.tile_change)
+        # (upstream traced self.lat twice here: a typed longitude changed
+        # nothing)
+        self.lon.trace_add("write", self.tile_change)
         tk.Label(
             self.frame_tile, anchor=W, text="Longitude:", bg="light green"
         ).grid(row=0, column=2, padx=5, pady=5, sticky=E + W)
@@ -467,19 +469,49 @@ class Ortho4XP_GUI(tk.Tk):
         self.callback_pgrb = self.after(100, self.pgrb_update)
 
     def tile_change(self, *args):
-        """Load tile configuration on tile change."""
-        # TODO: Implement config loading on tile change here instead of using select_tile
-        # so we can catch if the tile is changed manually or with the mouse in the map view.
-        # Problem is right now this is being called if the lat or lon is changed so it 
-        # gets called twice. Also, having issues with the lat/lon not being accurate when
-        # trying to implement here.
-        return
+        """Load the tile's configuration when the coordinates are typed.
+
+        Only a click on the map loaded it (upstream TODO): a tile typed in
+        the coordinate boxes was built with the provider, zoom level and
+        settings of the tile shown before, and step 3 wrote them into its
+        config (#160). Each keystroke changes a coordinate, so the load
+        waits until the typing pauses ("6" on the way to "64" is no tile to
+        load).
+        """
+        if getattr(self, "_typed_tile_job", None):
+            self.after_cancel(self._typed_tile_job)
+        self._typed_tile_job = self.after(600, self._load_typed_tile)
+
+    def _typed_lat_lon(self):
+        """(lat, lon) of the coordinate boxes, or None while not valid."""
+        try:
+            (lat, lon) = (int(self.lat.get()), int(self.lon.get()))
+        except (ValueError, tk.TclError):
+            return None
+        if not (-85 <= lat <= 84 and -180 <= lon <= 179):
+            return None
+        return (lat, lon)
+
+    def _load_typed_tile(self):
+        self._typed_tile_job = None
+        latlon = self._typed_lat_lon()
+        if (latlon is None or latlon == getattr(self, "cfg_tile", None)
+                or UI.is_working):
+            # A build keeps the settings it started with; tile_from_interface
+            # loads the right ones at the next build.
+            return
+        if self.config_window is not None and self.config_window.winfo_exists():
+            if self.config_window.check_unsaved_changes(
+                    select_tile=True) == "cancel":
+                return
+        self.load_tile_cfg(*latlon)
 
     def load_tile_cfg(self, lat: int, lon: int) -> None:
         """
         Load tile configuration settings for specified tile.
-        Used for loading a config file when the tile is changed using the map view.
-        Does not execute when active tile changed using coordinate inputs.
+        Called when the tile is chosen on the map, typed in the coordinate
+        boxes (tile_change) or built from the main window while another
+        tile's settings are loaded (tile_from_interface).
 
         :param int lat: latitude in degrees (e.g., 35)
         :param int lon: longitude in degrees (e.g., -115)
@@ -542,6 +574,8 @@ class Ortho4XP_GUI(tk.Tk):
                     value = cfg_global_tile_vars[var]["type"](value)
                 CFG.set_cfg_variable(var.replace(global_prefix, ""), value)
             self.tile_cfg_exists.set(False)
+        # The tile whose settings CFG holds now (#160)
+        self.cfg_tile = (lat, lon)
         # Update config window tile tab values if it's open
         if self.config_window is not None and self.config_window.winfo_exists():
             self.load_tiles_config_interface_from_variables()
@@ -612,9 +646,13 @@ class Ortho4XP_GUI(tk.Tk):
                 return False
         try:
             (lat, lon) = self.get_lat_lon()
-            return CFG.Tile(lat, lon, str(self.custom_build_dir.get()))
         except TypeError:
             raise Exception
+        if (lat, lon) != getattr(self, "cfg_tile", None):
+            # Typed and built before tile_change's pause ended: the
+            # settings shown are still those of the tile before (#160).
+            self.load_tile_cfg(lat, lon)
+        return CFG.Tile(lat, lon, str(self.custom_build_dir.get()))
 
     def build_poly_file(self):
         try:
