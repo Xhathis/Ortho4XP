@@ -38,6 +38,8 @@ test and the current state.
   fix/near-segment-snap, fix/road-level-cap (#150-#154),
   fix/near-vertex-snap, fix/update-temp-file, fix/tile-check
   (#155-#157), never on origin, on 2026-11-27 when dev was pushed.
+  fix/world-tiles-dem (#158, never on origin) on 2026-12-07, when dev
+  was pushed with it.
   Only `master`, `dev`, `test`, `docs/claude-md` and open fix branches
   should exist.
 
@@ -2746,6 +2748,37 @@ Items 1–6 come from static analysis, 7–9 from the baseline builds.
   +08-080 97,353 -> 53), worst cell 1,668; the last 4 at limit_tris 15.
   25 of them had no #154/#155 pattern in the OSM data at the hub (the
   hub was a crossing or tile-edge point), fixed all the same.
+
+**#158** (found and fixed 2026-12-07, phase 1 mesh comparison):
+- **#158 world_tiles.png overrode the elevation file**, branch
+  `fix/world-tiles-dem` (worktree `G:\Ortho4XP_wt\world-tiles-dem`,
+  from dev 9e7ba87), commits a89a23f (DEM) and b42e515 (tile check).
+  `O4_DEM_Utils.build_combined_raster` gave 0 m to every tile (and
+  neighbour margin) that `Utils/world_tiles.png` calls sea, before
+  looking at Elevation_data. Found by `tools/mesh_compare.py`: our
+  Bjornoya mesh (+74+019) was 44-140 m off its own HGT. Scan of the
+  21,591 library HGTs: 3,618 lie in "sea" tiles with non-zero posts,
+  19 of them built: +66-040 (all land, 2,160 m), +80-068, +80-069,
+  +81-063, +81-065, +82-062..+82-068 (north Greenland, up to 1,900 m),
+  +70-009, +70-010, +71-008, +71-009 (Jan Mayen, 2,259 m), +74+018,
+  +74+019 (Bjornoya), +66-021; every vertex of their DSFs was 0 m.
+  Some library files are junk with one value everywhere (6,128 m near
+  the Bering Strait, -29 m Caspian). Fix: a "sea" tile's file is read
+  when it exists (no download), `DEM.has_relief` keeps a file without
+  relief at 0 m. Tile check: new `flat` warning, land (ortho terrain,
+  not sea) >= 1 km2 with its highest point <= 0 m (+37-025, the
+  Formigas rocks at 0 m in their DEM, stays below the limit; it is the
+  only built tile whose HGT has nothing above 1 m). tile_lint got the
+  same check (`flat_land_km2`, backup
+  `cfg_backups/tile_lint.py.2026-12-07.bak`). Built neighbours (23)
+  need no rebuild: their vertices next to the flat tiles show no bias
+  (mean -0.1..0.0 m), the shared edge row is in each tile's own file.
+  12 new tests (fail on dev), 902 passed, pyflakes 0; regression on
+  9e7ba87 + overlay PASS (DSF byte-identical, log identical); sims
+  15/15. Rebuild list `batches/fix158_2026-12-07.txt` (19 tiles).
+  Also fixed in `tools/mesh_compare.py` (private): DSFs rewritten by
+  MUXP hold all DEMI atoms before the DEMD atoms; the reader paired
+  each DEMD with the last DEMI (CYLW looked 1,019 m off).
 
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
