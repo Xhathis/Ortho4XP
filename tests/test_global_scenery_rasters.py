@@ -55,10 +55,20 @@ def test_rasters_are_read(gs):
     assert logged == [] and os.listdir(tmp) == []
 
 
-def test_tile_without_global_dsf_builds_without_rasters_and_warns(gs):
+def test_tile_without_global_dsf_builds_without_rasters_and_notes(gs):
+    # Its 10x10 folder is there: Laminar ships no DSF for it (#163).
     dsf, tmp, logged = gs
     assert DSF.extract_elevation_and_bathymetry_data(55, 12) == (b"", b"")
-    assert len(logged) == 1 and "WARNING" in logged[0] and "+55+012" in logged[0]
+    assert len(logged) == 1 and "NOTE" in logged[0] and "+55+012" in logged[0]
+    assert "WARNING" not in logged[0]
+
+
+def test_tile_without_its_block_folder_warns(gs):
+    # Perhaps that region of the Global Scenery is not installed.
+    dsf, tmp, logged = gs
+    assert DSF.extract_elevation_and_bathymetry_data(45, 12) == (b"", b"")
+    assert len(logged) == 1 and "WARNING" in logged[0]
+    assert "+40+010" in logged[0] and "not installed" in logged[0]
 
 
 def test_corrupt_global_dsf_fails(gs):
