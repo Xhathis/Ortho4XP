@@ -415,7 +415,8 @@ def extract_elevation_and_bathymetry_data(lat, lon):
     Global Scenery DSF, as (bDEMN, bDEMS).
 
     (b"", b"") when the Global Scenery has no DSF for this tile: the DSF is
-    then built without rasters, with a logged WARNING. None when the DSF
+    then built without rasters, with a logged NOTE (WARNING when
+    the source lacks the tile's 10x10 folder, #163). None when the DSF
     exists but cannot be read, or no Global Scenery folder is set: the tile
     must fail (#50). Both used to give a DSF without rasters that was
     activated and counted as built, with only an ERROR line in the log.
@@ -440,9 +441,10 @@ def extract_elevation_and_bathymetry_data(lat, lon):
         FNAMES.long_latlon(lat, lon) + ".dsf",
         )
     if not os.path.exists(global_scenery_dsf):
+        (level, cause) = OVL.missing_dsf_message(lat, lon)
         UI.lvprint(
-            0, "   WARNING: The Global Scenery has no DSF for",
-            FNAMES.short_latlon(lat, lon) + ":",
+            0, "   " + level + ": The Global Scenery has no DSF for",
+            FNAMES.short_latlon(lat, lon), "(" + cause + "):",
             "the tile is built without X-Plane 12's elevation and",
             "bathymetry rasters.",
         )

@@ -48,14 +48,14 @@ def build_overlay(lat, lon):
     except NoSourceDSF as e:
         # X-Plane has no DSF for this tile (open ocean), or its scenery
         # is not installed there: nothing to extract, and failing the
-        # tile would only keep it in every later batch. Step 3 warns the
-        # same way about the missing rasters (#50).
+        # tile would only keep it in every later batch. Step 3 logs the
+        # same way about the missing rasters (#50, #163).
         _remove_tmp_files(lat, lon)
+        (level, cause) = missing_dsf_message(lat, lon)
         UI.lvprint(
-            0, "   WARNING: no overlay for tile "
-            + FNAMES.short_latlon(lat, lon) + ": the Global Scenery has no "
-            "DSF for it (" + " or ".join(e.args[0]) + " absent). Fine for "
-            "open ocean; for land, check the X-Plane installation."
+            0, "   " + level + ": no overlay for tile "
+            + FNAMES.short_latlon(lat, lon) + ": " + cause + " ("
+            + " or ".join(e.args[0]) + " absent)."
         )
         UI.logprint("Step 4 for tile lat=", lat, ", lon=", lon,
                     ": normal exit.")
@@ -133,6 +133,30 @@ def _run_dsftool(option, src, dst):
 
 class NoSourceDSF(Exception):
     """The overlay source has no DSF for the tile (args[0]: the paths)."""
+
+
+def source_has_block(lat, lon):
+    """True when a set Global Scenery source has the tile's 10x10 folder.
+
+    Then the tile is simply not in Laminar's catalog (open sea, ice north
+    of 79N, Kure Atoll): expected, a NOTE (#163). Without the folder the
+    region may not be installed (X-Plane installs scenery by region),
+    which is worth a WARNING.
+    """
+    block = FNAMES.round_latlon(lat, lon)
+    return any(
+        os.path.isdir(os.path.join(src, "Earth nav data", block))
+        for src in (custom_overlay_src, custom_overlay_src_alternate) if src
+    )
+
+
+def missing_dsf_message(lat, lon):
+    """(level, cause) for a tile no Global Scenery source has a DSF for."""
+    if source_has_block(lat, lon):
+        return ("NOTE", "X-Plane ships no DSF for it")
+    return ("WARNING", "no source has its folder "
+            + FNAMES.round_latlon(lat, lon) + ": X-Plane has no scenery"
+            " there, or that region of the Global Scenery is not installed")
 
 
 def _extract_overlay(lat, lon):
