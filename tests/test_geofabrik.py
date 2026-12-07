@@ -936,22 +936,88 @@ def test_needed_layers_takes_cache_of_other_road_level(gf):
     assert GEOFABRIK.needed_layers(55, 12, 5) == {}
 
 
-def test_step1_warns_about_an_unrefreshed_mismatch(gf):
-    cache = _road_cache(LEVEL4)
-    before = open(cache, "rb").read()
+def _overpass(monkeypatch, answer=None, stop=False):
+    """Overpass faked: answer (bytes) or no server answering; stop: the
+    user pressed Stop during the request. Returns the requests made."""
+    calls = []
+
+    def fake(query, bbox, **kw):
+        calls.append(query)
+        OSM.get_overpass_data.last_error = "DE: ConnectTimeout"
+        OSM.get_overpass_data.size_failure = False
+        if stop:
+            UI.red_flag = True
+        return answer or 0
+
+    monkeypatch.setattr(OSM, "get_overpass_data", fake)
+    monkeypatch.setattr(OSM, "overpass_gave_up", False)
+    return calls
+
+
+TRACKS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API">
+<meta osm_base="2026-12-07T10:00:00Z"/>
+  <node id="1" lat="55.5" lon="12.1" version="1"/>
+  <node id="2" lat="55.6" lon="12.1" version="1"/>
+  <way id="10" version="1"><nd ref="1"/><nd ref="2"/>
+    <tag k="highway" v="track"/></way>
+</osm>
+"""
+
+
+def test_step1_fitting_cache_asks_nobody(gf, monkeypatch):
+    _road_cache(LEVEL4)
+    calls = _overpass(monkeypatch)
     layer = OSM.OSM_layer()
     assert OSM.OSM_queries_to_OSM_layer(
         VMAP.small_road_queries(4), layer, 55, 12, [],
         cached_suffix="small_roads")
+    assert calls == []
     assert not any("made for other queries" in line for line in gf)
+
+
+def test_step1_unfit_cache_is_fetched_from_overpass(gf, monkeypatch):
+    # #159: -08+072 and +16-170 (outside every downloaded extract) kept
+    # their pre-#151 caches; Overpass was never asked.
+    cache = _road_cache(LEVEL4)
+    calls = _overpass(monkeypatch, answer=TRACKS)
     layer = OSM.OSM_layer()
     assert OSM.OSM_queries_to_OSM_layer(
         VMAP.small_road_queries(5), layer, 55, 12, [],
         cached_suffix="small_roads")
-    assert len(layer.dicosmw) == len(LEVEL4)
-    assert any("cached OSM small_roads layer of +55+012 was made for other "
-               "queries" in line for line in gf)
+    assert len(calls) == 1
+    # the answer (one track), not the old cache (six level-4 roads)
+    assert [t["highway"] for t in layer.dicosmtags["w"].values()] == ["track"]
+    assert not UI.red_flag
+    assert EXTRACT.cache_fits(cache, _roads(5), []) is True
+
+
+def test_step1_unfit_cache_used_when_overpass_fails(gf, monkeypatch):
+    cache = _road_cache(LEVEL4)
+    before = open(cache, "rb").read()
+    calls = _overpass(monkeypatch)
+    layer = OSM.OSM_layer()
+    assert OSM.OSM_queries_to_OSM_layer(
+        VMAP.small_road_queries(5), layer, 55, 12, [],
+        cached_suffix="small_roads")
+    assert calls
+    assert len(layer.dicosmw) == len(LEVEL4)  # the old cache, as before
+    assert not UI.red_flag and not OSM.overpass_gave_up
+    assert any("No valid answer" in line and "old cached layer" in line
+               for line in gf)
+    assert any("small_roads layer of +55+012 is used as is" in line
+               for line in gf)
     assert open(cache, "rb").read() == before
+
+
+def test_step1_unfit_cache_stop_stops(gf, monkeypatch):
+    _road_cache(LEVEL4)
+    _overpass(monkeypatch, stop=True)
+    layer = OSM.OSM_layer()
+    assert not OSM.OSM_queries_to_OSM_layer(
+        VMAP.small_road_queries(5), layer, 55, 12, [],
+        cached_suffix="small_roads")
+    assert UI.red_flag
 
 
 def test_road_level_raise_refreshes_the_cache(fake_files, gf):
