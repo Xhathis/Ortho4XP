@@ -411,9 +411,30 @@ def build_combined_raster(source, lat, lon, info_only):
         x = (180 + lon0) % 360
         y = 89 - lat0
         file_name = FNAMES.elevation_data(source, lat0, (lon0 + 180) % 360 - 180)
-        if not world_tiles[y, x]:
+        if not world_tiles[y, x] and not os.path.exists(file_name):
             # No land in this tile: zero altitude is the right answer.
             tmparray = numpy.zeros((base, base), dtype=numpy.float32)
+        elif not world_tiles[y, x]:
+            # world_tiles.png is coarse: it calls sea some tiles with land
+            # (Jan Mayen, Bjornoya, north Greenland), which were built flat
+            # at 0 m although their file was in the library (#158). The
+            # file is read; one without relief (only 0 m and voids, or one
+            # constant value: some library files are such) is still sea.
+            tmparray = read_elevation_from_file(
+                file_name,
+                lat0,
+                (lon0 + 180) % 360 - 180,
+                info_only,
+                base,
+                critical=verbose,
+            )[-1]
+            if not has_relief(tmparray):
+                tmparray = numpy.zeros((base, base), dtype=numpy.float32)
+            elif verbose:
+                UI.vprint(
+                    1, "   world_tiles.png calls this tile sea, but",
+                    os.path.basename(file_name), "has land: it is used.",
+                )
         elif ensure_elevation(source, lat0, (lon0 + 180) % 360 - 180, verbose):
             tmparray = read_elevation_from_file(
                 file_name,
@@ -847,6 +868,15 @@ def hgt_is_flat_sea(path):
     except (OSError, ValueError):
         return False
     return not numpy.any((data != 0) & (data != -32768))
+
+
+def has_relief(a, nodata=-32768):
+    """True when an elevation grid has at least two different heights
+    besides voids: a file with one value everywhere (0 m sea, or junk
+    such as some library files with 6128 m or -29 m in every post) holds
+    no terrain."""
+    valid = a[a != nodata]
+    return bool(valid.size) and bool(valid.min() != valid.max())
 
 
 def default_source_has_no_land(lat, lon):
