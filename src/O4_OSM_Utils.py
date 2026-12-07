@@ -655,16 +655,32 @@ def OSM_queries_to_OSM_layer(
         if EXTRACT.cache_fits(cached_data_filename,
                               EXTRACT.flat_statements(queries),
                               tags_of_interest) is False:
-            # Not refreshed (no Geofabrik answer, or osm_source overpass):
-            # the cache lacks or has more than the asked roads, or lacks
-            # a kept tag (#151: all its water would be permanent). Using it
-            # is what happened silently before (#107); say so.
-            UI.lvprint(1, "   WARNING: the cached OSM", cached_suffix,
+            # Not refreshed from Geofabrik (outside every extract, or
+            # osm_source overpass): the cache lacks or has more than the
+            # asked roads, or lacks a kept tag (#151: all its water would
+            # be permanent). Overpass, the backup, is asked for the layer
+            # first; the old cache only when no server answers (#159: it
+            # used to be taken as is, -08+072 and +16-170 kept pre-#151
+            # water that way).
+            UI.lvprint(1, "   NOTE: the cached OSM", cached_suffix,
                        "layer of", FNAMES.short_latlon(lat, lon),
                        "was made for other queries or tags (road_level",
-                       "changed, or made by an older version)",
-                       "and could not be refreshed; it is used as is.",
-                       "Delete", cached_data_filename, "to fetch it again.")
+                       "changed, or made by an older version): asking",
+                       "Overpass for it.")
+            if _download_layer(queries, osm_layer, lat, lon, input_tags,
+                               target_tags, cached_suffix,
+                               cached_data_filename, tags_of_interest,
+                               fallback="the old cached layer is used as is"):
+                return 1
+            if UI.red_flag:
+                return 0  # stopped by the user
+            # Drop what a per-query fallback had read before failing.
+            osm_layer.__init__()
+            UI.lvprint(1, "   WARNING: the cached OSM", cached_suffix,
+                       "layer of", FNAMES.short_latlon(lat, lon),
+                       "is used as is although it was made for other",
+                       "queries or tags. Delete", cached_data_filename,
+                       "to fetch it again.")
         UI.vprint(1, "    * Recycling OSM data from", cached_data_filename)
         return osm_layer.update_dicosm(cached_data_filename, input_tags, target_tags)
     if cached_suffix and _layer_from_extract(
@@ -672,6 +688,16 @@ def OSM_queries_to_OSM_layer(
             cached_suffix, cached_data_filename,
             tags_of_interest=tags_of_interest):
         return 1
+    return _download_layer(queries, osm_layer, lat, lon, input_tags,
+                           target_tags, cached_suffix, cached_data_filename,
+                           tags_of_interest)
+
+def _download_layer(queries, osm_layer, lat, lon, input_tags, target_tags,
+                    cached_suffix, cached_data_filename, tags_of_interest,
+                    fallback=None):
+    """The layer from Overpass (written to the cache when complete); 0 when
+    no server answered. fallback: what is used instead then (logged); the
+    build goes on, without it the red flag stops it."""
     old_scheme = any(
         isinstance(query, str)
         and os.path.isfile(FNAMES.osm_old_cached(lat, lon, query))
@@ -705,7 +731,8 @@ def OSM_queries_to_OSM_layer(
         if not getattr(get_overpass_data, "size_failure", False):
             # No server could be reached at all: one request per query
             # would only ask the same dead servers more often (#83).
-            return _overpass_layer_failed(cached_suffix, "the combined request")
+            return _overpass_layer_failed(cached_suffix, "the combined request",
+                                          fallback)
         UI.vprint(
             1,
             "      No answer for the combined request (last:",
@@ -728,7 +755,7 @@ def OSM_queries_to_OSM_layer(
         if UI.red_flag:
             return 0
         if not response:
-            return _overpass_layer_failed(cached_suffix, query)
+            return _overpass_layer_failed(cached_suffix, query, fallback)
         sources.append(_last_source())
         osm_layer.update_dicosm(response, input_tags, target_tags)
     _note_old_data(cached_suffix, lat, lon, sources)
@@ -737,6 +764,7 @@ def OSM_queries_to_OSM_layer(
                                 EXTRACT.flat_statements(queries),
                                 tags_of_interest)
     return 1
+
 
 
 def _refresh_from_extract(queries, osm_layer, lat, lon, input_tags,
@@ -815,14 +843,23 @@ def _last_source():
     return getattr(get_overpass_data, "last_source", ("", ""))
 
 
-def _overpass_layer_failed(cached_suffix, what):
+def _overpass_layer_failed(cached_suffix, what, fallback=None):
     """Stop the build: a layer without an answer from any server.
+
+    With a fallback (an old cached layer, #159) the build goes on with it:
+    only a warning, no red flag.
 
     A missing query leaves the whole layer incomplete (e.g. a tile without
     any inland water), and nothing of it gets cached. Raise the red flag so
     the build stops here instead of producing a tile that looks fine but
     lacks data; a batch puts the tile aside (overpass_gave_up, #44, #81).
     """
+    if fallback:
+        UI.lvprint(1, "   WARNING: No valid answer for", what,
+                   "from any Overpass server (last:",
+                   (get_overpass_data.last_error or "unknown") + "):",
+                   fallback + ".")
+        return 0
     UI.lvprint(
         0,
         "   ERROR: No valid answer for",
