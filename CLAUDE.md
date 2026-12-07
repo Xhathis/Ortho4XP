@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #158). An open one is listed under
+- New issues are numbered on (next: #159). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   891 tests on test a4257c4). `tests/conftest.py` switches to an empty
+   902 tests on test with #158). `tests/conftest.py` switches to an empty
    temp folder before any O4 module is imported, so tests never touch the
    user's data. Run them before every commit; add a test before changing
    a pure function; new tests should fail on dev where testable.
@@ -225,10 +225,18 @@ something.
 - `keep_dsf_backup` is on (default); the old `.dsf.bak` files were
   deleted in the 2026-11-25 cleanup.
 
-## Current state (2026-11-27)
+## Current state (2026-12-07)
 
-- `dev` = `test` (2026-11-27), pushed: issues #1-#157 fixed (891 unit
-  tests, regression PASS on 5a22a0f_frozen, sims 15/15, GUI smoke 7/7).
+- Full rebuild of all 1,739 tiles finished 2026-12-07 07:22 (lint
+  census 0 flagged, `lint_census_2026-12-07.jsonl`). Phase 1 of the
+  post-rebuild plan done: report `G:\Ortho4XP_tests\phase1_report_2026-12-07.md`
+  (mesh comparison of 29 Custom Scenery packs with
+  `tools\mesh_compare.py`). It found #158 (19 tiles flat at 0 m), fixed
+  2026-12-07; those tiles are rebuilt from
+  `batches\fix158_2026-12-07.txt`.
+- `dev` = `test` (2026-12-07), pushed: issues #1-#158 fixed (902 unit
+  tests, regression PASS on 5a22a0f_frozen, sims 15/15; GUI smoke 7/7
+  last run 2026-11-27).
   After #151/#152 every tile's water and big_roads caches are made
   again from the store at its next step 1; #155 changes every tile's
   mesh at its next step 2. The user viewed +60+006 (15 M, #155) on
