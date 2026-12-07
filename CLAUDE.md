@@ -138,7 +138,8 @@ something.
    `fetch_osm_api.py`, `fix_dem_folders.py`, `verify_copy.py`,
    `scan_dsf_pools.py <Tiles dir>` (#146 check, read only), the
    data-processing evaluation `eval_*.py`, `trace_lake.py`,
-   `probe_point.py` (ws `G:\Ortho4XP_tests\eval\ws`, see the history),
+   `probe_point.py` (ws `G:\Ortho4XP_tests\eval\ws`, deleted 2026-12-07:
+   make a new detached worktree there first, see the history),
    `profile_steps.py 1|2.5 [src] [--verify-encroach]` (cProfile of
    step 1 or 2.5 in the regression ws, after a regression run).
    `tile_lint.py <Tiles dir> [tiles] [--list F] [--json OUT]` (read
@@ -222,8 +223,9 @@ something.
   tile's current DSF no longer uses; --apply only with the user's OK);
   it stops before the next chunk on a failed tile, a flagged tile or an
   abnormal end. Summary: `batches\run_chunks.summary.log`.
-- `keep_dsf_backup` is on (default); the old `.dsf.bak` files were
-  deleted in the 2026-11-25 cleanup.
+- `keep_dsf_backup` is on (default); the `.dsf.bak` files were
+  deleted in the 2026-11-25 and 2026-12-07 cleanups (the next build of
+  a tile writes a new one).
 
 ## Current state (2026-12-07)
 
@@ -282,7 +284,7 @@ something.
   --apply` (cwd G:\Ortho4XP; deletes those DDS made before 2026-11-20
   and their JPGs; dry run without --apply): 195,531 DDS, ~2.2 TB to
   download again. **Mesh:** 874 tiles used the whole limit_tris budget
-  (10 M). Test +60+006 at 15 M (`G:\Ortho4XP_tests\xp12water\ws`,
+  (10 M). Test +60+006 at 15 M (`G:\Ortho4XP_tests\xp12water\ws`, deleted 12-07,
   dev 26aeb23, textures copied from the user's tile): still capped at
   15.1 M, DSF 177 -> 244 MB, land RMSE vs DEM 1.56 -> 1.15 m, p99 5.31
   -> 3.90 m. The user's first X-Plane check (6 min load, streaked lake)
@@ -303,9 +305,14 @@ something.
 - Full audit and cleanup 2026-11-25 (log
   `G:\Ortho4XP_tests\cleanup_2026-11-25.log`): 1,358.9 GB freed (JPGs of
   built tiles, all masks, .dsf.bak/.cfg.bak, old sims and baselines).
-  All 1,598 tiles complete (one DSF, all textures). Baselines:
-  d74d672_frozen, 4ada1bc_frozen, 000880d_frozen, f361e0c_frozen
-  (old) and 5a22a0f_frozen (current, #155).
+  All 1,598 tiles complete (one DSF, all textures).
+- Phase 3 cleanup 2026-12-07 (list `G:\Ortho4XP_tests\phase3_cleanup_2026-12-07.md`,
+  log `cleanup_2026-12-07.log`, the user approved A and B1): about
+  200 GB freed. Worktrees _combo, eval/ws, fixes150_154/ws and xp12water/ws
+  removed (their junctions to F: were removed as links first), _wl_full,
+  32 old regression results, the 4 old baselines, sims folders, all
+  1,597 .dsf.bak (161.9 GiB). Kept: the source JPGs on F: (1.14 TB,
+  decide after phase 4), .cfg.bak. Only baseline: 5a22a0f_frozen (#155).
 
 ## Open issues
 
