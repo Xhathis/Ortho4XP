@@ -865,9 +865,13 @@ def update_airport_boundaries(tile, dico_airports):
             )
     # pickle dico_airports for later use in Step 2 (apt_curv_tol) and Step 3 
     # (cover_airports_with_high_res)
-    try:
-        with open(FNAMES.apt_file(tile), "wb") as outf:
+    # Atomic: a cut file made steps 2 and 3 go on without airports, so
+    # step 3 dropped the ZL18 airport covers with only a WARNING (#165).
+    def write(path):
+        with open(path, "wb") as outf:
             pickle.dump(dico_airports, outf)
+    try:
+        FNAMES.write_atomic(FNAMES.apt_file(tile), write)
     except (OSError, pickle.PicklingError):
         UI.lvprint(
             1,
