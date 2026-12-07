@@ -10,6 +10,10 @@ any error: they were found only by measuring the output.
             UVs outside [0, 1]
   files     terrain files and the textures they name, missing in the tile
   nan       NaN or infinity in a pool
+  flat      land (ortho terrain, not water) of at least FLAT_LAND_KM2
+            whose highest point is at most 0 m: the elevation data was
+            not used (#158: world_tiles.png made 19 tiles flat at sea
+            level, Jan Mayen and north Greenland among them)
 No check of triangle size: Triangle4XP refines by terrain curvature only,
 so flat ground (airports built flat, lakes, sea-level flats) rightly gets
 triangles as large as a texture square, and a triangle past its texture's
@@ -45,6 +49,9 @@ LIMITS = {
     "missing_files": 0,
     "nan": 0,
 }
+# A tile whose only land is a few rocks at 0 m in its DEM (+37-025, the
+# Formigas) is right to be flat; a real island is larger than this.
+FLAT_LAND_KM2 = 1.0
 # 16-bit DSF positions are coarser than a ZL18 texel at high latitudes
 # (82 N: up to ~2 texels, 17 cm); #146 was hundreds of texels off.
 UV_TEXELS = 4
@@ -101,7 +108,8 @@ def _decode_plane(buf, pos, n):
 def read_dsf(path):
     """(terrain names, pools, buffer, (start, end) of the commands).
 
-    Each pool is (lonlat float64 (n, 2), planes 5-8 float32 (n, 4)):
+    Each pool is (lon, lat, elevation float64 (n, 3), planes 5-8 float32
+    (n, 4)); -32768 is X-Plane's "elevation from the raster".
     only what the checks need, to keep a big tile's memory low. Planes
     a pool does not have are 0.
     """
@@ -133,12 +141,12 @@ def read_dsf(path):
     for (ss, sc) in zip(raw, scals):
         (n, planes) = struct.unpack_from("<IB", buf, ss)
         pos = ss + 5
-        lonlat = numpy.zeros((n, 2), numpy.float64)
+        lonlat = numpy.zeros((n, 3), numpy.float64)
         uv = numpy.zeros((n, 4), numpy.float32)
         for p in range(planes):
             (v, pos) = _decode_plane(buf, pos, n)
             (scale, off) = (float(sc[2 * p]), float(sc[2 * p + 1]))
-            if p < 2:
+            if p < 3:
                 lonlat[:, p] = v / 65535.0 * scale + off if scale else v + off
             elif 5 <= p <= 8:
                 uv[:, p - 5] = v / 65535.0 * scale + off if scale else v + off
@@ -276,13 +284,14 @@ def check_dsf(path, tile_dir=None):
         lonlat = numpy.concatenate([ll for (ll, _) in pools])
         uvs = numpy.concatenate([uv for (_, uv) in pools])
     else:
-        lonlat = numpy.zeros((0, 2))
+        lonlat = numpy.zeros((0, 3))
         uvs = numpy.zeros((0, 4), numpy.float32)
     del pools
-    (lon, lat) = (lonlat[:, 0], lonlat[:, 1])
+    (lon, lat, ele) = (lonlat[:, 0], lonlat[:, 1], lonlat[:, 2])
     res = {"nan": int((~numpy.isfinite(lonlat)).sum()
                       + (~numpy.isfinite(uvs)).sum())}
     phys = []
+    land = []
     (uv_bad, mask_bad, uv_range) = (0, 0, 0)
     worst = (0.0, None)
     for ((ter, flag), g) in patches.items():
@@ -290,6 +299,8 @@ def check_dsf(path, tile_dir=None):
         sea = name.endswith("_sea.ter")
         if flag == 1:
             phys.append(g)
+            if name.startswith("terrain/") and not sea:
+                land.append(g)
         m = TER_NAME.match(name)
         if not m:
             continue
@@ -316,6 +327,8 @@ def check_dsf(path, tile_dir=None):
                                  * 4096 > UV_TEXELS).sum())
     res.update(uv_bad=uv_bad, mask_uv_bad=mask_bad, uv_range=uv_range,
                uv_worst=worst)
+    res.update(_land_height(lon, lat, ele, land))
+    del land
     del patches
     T = numpy.concatenate(phys) if phys else numpy.zeros((0, 3), numpy.int32)
     del phys
@@ -349,6 +362,22 @@ def check_dsf(path, tile_dir=None):
         res["missing_files"] = len(missing)
         res["missing_examples"] = missing[:3]
     return res
+
+
+def _land_height(lon, lat, ele, land):
+    """Area (km2) of the land triangles and their highest point (m)."""
+    if not land:
+        return {"land_km2": 0.0, "land_max_m": None}
+    T = numpy.concatenate(land)
+    (x, y) = (lon[T], lat[T])
+    deg2 = abs((x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0])
+               - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])) / 2
+    km2 = float((deg2 * numpy.cos(numpy.radians(y.mean(1)))).sum()
+                * 111.32 ** 2)
+    e = ele[numpy.unique(T)]
+    e = e[e > -32768]
+    return {"land_km2": round(km2, 2),
+            "land_max_m": round(float(e.max()), 1) if e.size else None}
 
 
 def _missing_files(terrains, tile_dir):
@@ -395,6 +424,12 @@ def warnings_of(res):
     if res.get("missing_files", 0) > LIMITS["missing_files"]:
         out.append(f"{res['missing_files']} terrain or texture file(s) "
                    f"missing, e.g. {', '.join(res['missing_examples'])}")
+    if (res.get("land_km2", 0) >= FLAT_LAND_KM2
+            and res.get("land_max_m") is not None
+            and res["land_max_m"] <= 0):
+        out.append(f"{res['land_km2']:.0f} km2 of land, all at "
+                   f"{res['land_max_m']:g} m or lower: the tile is flat, "
+                   "its elevation data was not used")
     if res.get("nan", 0) > LIMITS["nan"]:
         out.append(f"{res['nan']} NaN or infinite value(s) in the DSF")
     return out

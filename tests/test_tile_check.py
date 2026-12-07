@@ -68,7 +68,7 @@ def texture_of(lat, lon):
 
 
 def grid_tile(build_dir, nx=6, ny=6, uv_shift=0.0, sea=False, mask=False,
-              hub=0, tex_missing=False):
+              hub=0, tex_missing=False, elev=10):
     """A tile with one texture: a (nx x ny) grid of points inside it, two
     triangles per cell; hub adds that many thin triangles at one point."""
     (ty, tx) = texture_of(LAT + 0.5, LON + 0.5)
@@ -93,6 +93,7 @@ def grid_tile(build_dir, nx=6, ny=6, uv_shift=0.0, sea=False, mask=False,
     v = 1 - (gy - ty * 256) / 4096
     pool = numpy.zeros((len(pts), 9))
     pool[:, 0:2] = pts
+    pool[:, 2] = elev
     if sea:
         pool[:, 5:7] = 1.0
         pool[:, 7], pool[:, 8] = u, v
@@ -280,3 +281,30 @@ def test_setting_is_an_app_setting_on_by_default():
     assert CFGV.cfg_app_vars["tile_check"]["module"] == "UI"
     assert "tile_check" in CFGV.gui_app_vars_short
     assert UI.tile_check is True
+
+
+# --- flat land (#158) ---------------------------------------------------------
+def test_flat_land_is_flagged(build_dir):
+    # Bjornoya: an island of ortho terrain, every point at 0 m.
+    grid_tile(build_dir, elev=0)
+    w = TCHECK.check_tile(build_dir, LAT, LON)
+    assert len(w) == 1 and "flat" in w[0], w
+
+
+def test_land_with_height_is_ok(build_dir):
+    grid_tile(build_dir, elev=10)
+    assert TCHECK.check_tile(build_dir, LAT, LON) == []
+
+
+def test_flat_sea_is_ok(build_dir):
+    grid_tile(build_dir, sea=True, elev=0)
+    assert TCHECK.check_tile(build_dir, LAT, LON) == []
+
+
+def test_small_flat_land_is_ok(build_dir):
+    # A few rocks at 0 m in the DEM (+37-025): under FLAT_LAND_KM2.
+    dense_cell_tile(build_dir)
+    res = TCHECK.check_dsf(FNAMES.dsf_file(build_dir, LAT, LON), build_dir)
+    assert 0 < res["land_km2"] < TCHECK.FLAT_LAND_KM2
+    assert res["land_max_m"] == 0
+    assert TCHECK.warnings_of(res) == []
