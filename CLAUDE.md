@@ -236,13 +236,13 @@ something.
   `batches\fix158_2026-12-07.txt`.
 - Phase 2 (open issues, report
   `G:\Ortho4XP_tests\phase2_open_issues_2026-12-07.md`): #159-#163
-  fixed 2026-12-07 on test 95e1fc0, not yet on dev. After dev:
+  fixed 2026-12-07, on dev and pushed. Still to do:
   -08+072 and +16-170 need steps 1-3 (#159: their pre-#151 caches are
   then fetched from Overpass); -09+114 changes at its next step 1-3
   (#161).
-- `dev` = `test` (2026-12-07), pushed: issues #1-#158 fixed (902 unit
-  tests, regression PASS on 5a22a0f_frozen, sims 15/15; GUI smoke 7/7
-  last run 2026-11-27).
+- `dev` = `test` (2026-12-07), pushed: issues #1-#163 fixed (936 unit
+  tests, regression PASS on 5a22a0f_frozen, sims 15/15; GUI smoke 11/11
+  last run 2026-12-07).
   After #151/#152 every tile's water and big_roads caches are made
   again from the store at its next step 1; #155 changes every tile's
   mesh at its next step 2. The user viewed +60+006 (15 M, #155) on

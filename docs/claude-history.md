@@ -40,6 +40,9 @@ test and the current state.
   (#155-#157), never on origin, on 2026-11-27 when dev was pushed.
   fix/world-tiles-dem (#158, never on origin) on 2026-12-07, when dev
   was pushed with it.
+  fix/stale-cache-overpass, fix/gui-typed-tile, fix/disused-aerodromes,
+  fix/dead-srtm-code, fix/expected-notes (#159-#163, never on origin)
+  on 2026-12-07, when dev was pushed with them.
   Only `master`, `dev`, `test`, `docs/claude-md` and open fix branches
   should exist.
 
