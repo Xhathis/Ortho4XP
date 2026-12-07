@@ -236,10 +236,13 @@ something.
   `batches\fix158_2026-12-07.txt`.
 - Phase 2 (open issues, report
   `G:\Ortho4XP_tests\phase2_open_issues_2026-12-07.md`): #159-#163
-  fixed 2026-12-07, on dev and pushed. Still to do:
-  -08+072 and +16-170 need steps 1-3 (#159: their pre-#151 caches are
-  then fetched from Overpass); -09+114 changes at its next step 1-3
-  (#161).
+  fixed 2026-12-07, on dev and pushed. -09+114 rebuilt (#161: the
+  former Blambangan strip is no airport now). -08+072 and +16-170
+  rebuilt 3 times, but Overpass DE answered 502/504: they keep their
+  pre-#151 water and road caches (+16-170 big_roads is fresh).
+  Deferred (the user, 2026-12-07): refresh them with
+  `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
+  FR stays out of overpass_servers.txt.
 - `dev` = `test` (2026-12-07), pushed: issues #1-#163 fixed (936 unit
   tests, regression PASS on 5a22a0f_frozen, sims 15/15; GUI smoke 11/11
   last run 2026-12-07).
