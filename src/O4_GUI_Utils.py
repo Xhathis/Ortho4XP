@@ -517,6 +517,9 @@ class Ortho4XP_GUI(tk.Tk):
         :param int lon: longitude in degrees (e.g., -115)
         :return: None
         """
+        # The tile whose settings CFG holds now (#160). Set first: setting
+        # tile_cfg_exists below already updates the config window's status.
+        self.cfg_tile = (lat, lon)
         custom_build_dir = self.custom_build_dir_entry.get()
         build_dir = FNAMES.build_dir(lat, lon, custom_build_dir)
 
@@ -574,8 +577,6 @@ class Ortho4XP_GUI(tk.Tk):
                     value = cfg_global_tile_vars[var]["type"](value)
                 CFG.set_cfg_variable(var.replace(global_prefix, ""), value)
             self.tile_cfg_exists.set(False)
-        # The tile whose settings CFG holds now (#160)
-        self.cfg_tile = (lat, lon)
         # Update config window tile tab values if it's open
         if self.config_window is not None and self.config_window.winfo_exists():
             self.load_tiles_config_interface_from_variables()

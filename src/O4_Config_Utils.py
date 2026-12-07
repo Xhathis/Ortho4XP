@@ -394,13 +394,22 @@ class Ortho4XP_Config(tk.Toplevel):
 
         self.tile_cfg_status()
 
+    def cfg_tile(self):
+        """(lat, lon) of the tile whose settings the Tile Config tab holds.
+
+        The tile last loaded, not what the coordinate boxes say now: a
+        typed tile is loaded 600 ms later, and not during a build (#160).
+        Comparing or saving the tab against the typed tile would offer to
+        write one tile's settings into another's config.
+        """
+        tile = getattr(self.parent, "cfg_tile", None)
+        return tile if tile is not None else self.parent.get_lat_lon()
+
     def tile_cfg_status(self, *args) -> None:
         """Update the tile configuration status message and widget states."""
+        (lat, lon) = self.cfg_tile() or ("", "")
         if self.parent.tile_cfg_exists.get():
-            self.tile_cfg_msg.set(
-                f"Tile configuration loaded for " \
-                f"{self.parent.lat.get()} {self.parent.lon.get()}"
-            )
+            self.tile_cfg_msg.set(f"Tile configuration loaded for {lat} {lon}")
             state = "normal"
             for _, value in self.tile_entry_.items():
                 value.config(state=state)
@@ -412,8 +421,7 @@ class Ortho4XP_Config(tk.Toplevel):
             self.btn_write_tile_cfg.config(state=state)
         else:
             self.tile_cfg_msg.set(
-                f"No tile configuration for " \
-                f"{self.parent.lat.get()}{self.parent.lon.get()}. " \
+                f"No tile configuration for {lat} {lon}. " \
                 f"Using global configuration settings."
             )
             state = "disabled"
@@ -989,7 +997,7 @@ class Ortho4XP_Config(tk.Toplevel):
     def reset_tile_cfg(self) -> None:
         """Reset tile settings to global tile settings."""
         try:
-            (lat, lon) = self.parent.get_lat_lon()
+            (lat, lon) = self.cfg_tile()
         except TypeError:
             return 0
         # Find all the zones for the active tile
@@ -1025,7 +1033,7 @@ class Ortho4XP_Config(tk.Toplevel):
     def load_backup_tile_cfg(self) -> None:
         """Load backup tile configuration settings."""
         try:
-            (lat, lon) = self.parent.get_lat_lon()
+            (lat, lon) = self.cfg_tile()
         except TypeError:
             return 0
         custom_build_dir = self.parent.custom_build_dir_entry.get()
@@ -1068,7 +1076,7 @@ class Ortho4XP_Config(tk.Toplevel):
         """Load tile configuration settings for active tile."""
         zone_list = []
         try:
-            (lat, lon) = self.parent.get_lat_lon()
+            (lat, lon) = self.cfg_tile()
         except TypeError:
             return 0
         custom_build_dir = self.parent.custom_build_dir_entry.get()
@@ -1117,7 +1125,7 @@ class Ortho4XP_Config(tk.Toplevel):
     def write_tile_cfg(self) -> None:
         """Save tile configuration settings for active tile."""
         try:
-            (lat, lon) = self.parent.get_lat_lon()
+            (lat, lon) = self.cfg_tile()
         except TypeError:
             return 0
         custom_build_dir = self.parent.custom_build_dir_entry.get()
@@ -1156,7 +1164,7 @@ class Ortho4XP_Config(tk.Toplevel):
         self.tile_cfg_status()
         UI.vprint(
             1,
-            f"Configuration saved for tile at {self.parent.lat.get()} {self.parent.lon.get()}",
+            f"Configuration saved for tile at {lat} {lon}",
         )
         return
 
@@ -1358,7 +1366,7 @@ class Ortho4XP_Config(tk.Toplevel):
         :rtype: str
         """
         try:
-            (lat, lon) = self.parent.get_lat_lon()
+            (lat, lon) = self.cfg_tile()
         except Exception as e:
             _LOGGER.exception("Could not get lat/lon coordinates: %s", e)
             return
