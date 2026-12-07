@@ -1032,44 +1032,6 @@ def ensure_elevation(source, lat, lon, verbose=True):
             "any longer, tile", FNAMES.short_latlon(lat, lon),
         )
         return 0
-        # TODO : is there a way to get it back (worth it ?) 
-        url = "https://cloud.sdsc.edu/v1/AUTH_opentopography/Raster/"
-        if source == "SRTM":
-            url += "SRTM_GL1/SRTM_GL1_srtm/"
-            if lat < -60 or lat >= 60:
-                return 0
-            if lat < 0:
-                url += "South/"
-            elif lat <= 29:
-                url += "North/North_0_29/"
-            else:
-                url += "North/North_30_60/"
-            url += os.path.basename(FNAMES.viewfinderpanorama(lat, lon))
-        elif source == "ALOS":
-            url += "AW3D30/AW3D30_alos/"
-            if lat < 0:
-                url += "South/"
-            elif lat <= 45:
-                url += "North/North_0_45/"
-            else:
-                url += "North/North_46_90/"
-            tmp = os.path.basename(FNAMES.base_file_name(lat, lon))
-            tmp = tmp[0] + "0" + tmp[1:] + "_AVE_DSM.tif"
-            url += tmp
-        r = http_request(url, source, verbose)
-        if not r:
-            return 0
-        if not os.path.isdir(
-            os.path.dirname(FNAMES.elevation_data(source, lat, lon))
-        ):
-            os.makedirs(
-                os.path.dirname(FNAMES.elevation_data(source, lat, lon))
-            )
-        with open(FNAMES.elevation_data(source, lat, lon), "wb") as out:
-            try:
-                out.write(r.content)
-            except OSError:
-                return 0
     elif source in ("NED1", "NED1/3"):
         if os.path.exists(FNAMES.elevation_data(source, lat, lon)):
             UI.vprint(
