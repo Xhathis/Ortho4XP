@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #159). An open one is listed under
+- New issues are numbered on (next: #164). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   902 tests on test with #158). `tests/conftest.py` switches to an empty
+   936 tests on test with #163). `tests/conftest.py` switches to an empty
    temp folder before any O4 module is imported, so tests never touch the
    user's data. Run them before every commit; add a test before changing
    a pure function; new tests should fail on dev where testable.
@@ -234,6 +234,12 @@ something.
   `tools\mesh_compare.py`). It found #158 (19 tiles flat at 0 m), fixed
   2026-12-07; those tiles are rebuilt from
   `batches\fix158_2026-12-07.txt`.
+- Phase 2 (open issues, report
+  `G:\Ortho4XP_tests\phase2_open_issues_2026-12-07.md`): #159-#163
+  fixed 2026-12-07 on test 95e1fc0, not yet on dev. After dev:
+  -08+072 and +16-170 need steps 1-3 (#159: their pre-#151 caches are
+  then fetched from Overpass); -09+114 changes at its next step 1-3
+  (#161).
 - `dev` = `test` (2026-12-07), pushed: issues #1-#158 fixed (902 unit
   tests, regression PASS on 5a22a0f_frozen, sims 15/15; GUI smoke 7/7
   last run 2026-11-27).

@@ -2780,6 +2780,75 @@ Items 1–6 come from static analysis, 7–9 from the baseline builds.
   MUXP hold all DEMI atoms before the DEMD atoms; the reader paired
   each DEMD with the last DEMI (CYLW looked 1,019 m off).
 
+**#159-#163** (found 2026-12-07 in phase 2, report
+`G:\Ortho4XP_tests\phase2_open_issues_2026-12-07.md`; fixed the same
+day, one branch each from dev db731fb, merged into test 95e1fc0):
+- **#159 a cached OSM layer that no longer fits was used as it is**,
+  branch `fix/stale-cache-overpass`, commit a164dfb.
+  `OSM_queries_to_OSM_layer`: when `cache_fits` is False and Geofabrik
+  could not refresh the layer (the tile is outside every region, or
+  osm_source = overpass after a road_level change, the old #77 gap),
+  the old cache was used with a WARNING and Overpass, the documented
+  backup, was never asked. Now Overpass is asked first
+  (`_download_layer(..., fallback=...)`); only if it fails is the old
+  cache used, with a WARNING naming the file to delete. Stop still
+  stops. Hit -08+072 (Diego Garcia) and +16-170 (Johnston Atoll), built
+  on pre-#151 water and road caches. 4 tests (replace the old mismatch
+  test, which would now have reached the real Overpass: conftest does
+  not block the network, every test that can reach Overpass stubs
+  `OSM.get_overpass_data`).
+- **#160 GUI: a typed tile kept the previous tile's settings**, branch
+  `fix/gui-typed-tile`, commits 875dbab and d2f2348. `tile_change` was
+  an empty stub (upstream TODO), only a map click loaded a tile config,
+  so a tile typed in the coordinate boxes was built with the provider,
+  ZL and zones of the tile shown before, and step 3 wrote them into its
+  config (upstream oscarpilote #265, GUI part). Also, the lon trace was
+  bound to lat (traced twice). Now a typed tile is loaded after a 600 ms
+  pause (not during a build, not half typed), and
+  `tile_from_interface` loads it first if a build starts sooner. The
+  GUI remembers the loaded tile (`cfg_tile`). Second commit, found
+  while extending gui_smoke: the config window's unsaved-changes
+  check, Save, Load, Reset and Restore took the tile from the boxes;
+  with a typed tile they compared one tile's tab with the other's file
+  and "Yes" would have written them into the wrong config. They use
+  `Ortho4XP_Config.cfg_tile()` now (the map click was not affected: it
+  checks before changing the boxes). Zones are not mixed: write_tile_cfg
+  keeps only `zones_in_tile`. 16 tests (stand-ins, no Tk window);
+  `tools/gui_smoke.py` has 4 new steps (type +64-052, GO2 loaded; type
+  +55+012, DFA loaded; a prompt counts as an error), 11/11, user files
+  unchanged (backup `cfg_backups/gui_smoke.py.2026-12-07.bak`).
+- **#161 lifecycle-prefixed aerodrome tags made airports**, branch
+  `fix/disused-aerodromes`, commit 4a13e33. `discover_airport_names`
+  took any tag value "aerodrome"/"airstrip", so
+  `abandoned:aeroway=airstrip` (-09+114, a former strip) was flattened
+  (upstream oscarpilote #289). `APT.is_aerodrome_tags` skips keys under
+  a lifecycle prefix (abandoned:, disused:, was:, razed:, demolished:,
+  removed:, destroyed:, historic, construction:, proposed:). Kept:
+  aeroway=aerodrome + abandoned=yes / disused=yes (73 in our caches,
+  mostly WWII Pacific fields with the strip still there) and the value
+  under any key (Rocky Mountain Metropolitan is tagged type=aerodrome).
+  CHANGES OUTPUT for such tiles (in our data: -09+114). 12 tests.
+- **#162 unreachable SRTM/ALOS download**, branch `fix/dead-srtm-code`,
+  commit d72f605: the OpenTopography code after `return 0` in
+  `DEM.ensure_elevation` removed. No behaviour change.
+- **#163 expected missing Global Scenery DSFs were WARNINGs**, branch
+  `fix/expected-notes`, commit d60117b. Steps 3 and 4 logged a WARNING
+  for each tile without a Global Scenery DSF (89 tiles in the full
+  rebuild). The premise "remote sea and ice" was only partly true: 76
+  of them are land on world_tiles.png (Greenland and Ellesmere north of
+  76N, Kure Atoll, the Formigas). Laminar ships nothing at 79-82N but
+  +81-017. The 12 Oregon tiles in the log date from 2026-11-10, before
+  the Demo Areas alternate was set (they are in it). Rule now
+  (`OVL.missing_dsf_message`): a source has the tile's 10x10 folder ->
+  NOTE (Laminar has no DSF for it); no source has it -> WARNING (the
+  region may not be installed, X-Plane installs by region). In the
+  user's install 38 tiles keep the WARNING, all north of 80N where
+  Laminar has no folder. Log only. 3 new tests, 2 changed.
+- Checks on test 2ac08c4 (#159-#163) and 95e1fc0 (+ d2f2348): 936
+  passed, pyflakes 0; regression 2ac08c4 PASS (DSF byte-identical,
+  masks 17/17, log identical: +55+012 has no lifecycle tags and its
+  frozen caches fit); sims 15/15 on 2ac08c4 (#160 follow-up is GUI only); GUI smoke 11/11 on 95e1fc0.
+
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
 - Cached build ~110 s: step 1 ~44 s (Vector_Utils insert_edge/rtree
