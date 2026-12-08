@@ -92,7 +92,7 @@ something.
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   975 tests on test with #167). `tests/conftest.py` switches to an empty
+   984 tests on test with #168). `tests/conftest.py` switches to an empty
    temp folder before any O4 module is imported, so tests never touch the
    user's data. Run them before every commit; add a test before changing
    a pure function; new tests should fail on dev where testable.
@@ -245,9 +245,9 @@ something.
   Deferred (the user, 2026-12-07): refresh them with
   `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
   FR stays out of overpass_servers.txt.
-- `dev` = `test` (2026-12-08, 7ae452e), pushed: issues #1-#167 fixed
-  (975 unit tests, regression PASS on the new baseline 7ae452e_frozen,
-  made 2026-12-08 for #166; sims 15/15 last run on a7adf50; GUI smoke
+- `dev` = `test` (2026-12-08, 1e5f8cf + docs), pushed: issues #1-#168
+  fixed (984 unit tests, regression PASS on the baseline 7ae452e_frozen,
+  made 2026-12-08 for #166, and on #168 (`fix168`); sims 15/15 last run on a7adf50; GUI smoke
   11/11 last run 2026-12-07).
   After #151/#152 every tile's water and big_roads caches are made
   again from the store at its next step 1; #155 changes every tile's
@@ -317,20 +317,7 @@ something.
 
 ## Open issues
 
-- **#168 the road-levelling budget went to tracks** (phase 4 item 3),
-  worktree `G:\Ortho4XP_wt\road-priority` (commit 5820198, on test).
-  max_levelled_segs was spent in OSM file order; on +47+011 tracks took
-  72 % of the small_roads budget and 66-84 % of the tilted tertiary,
-  residential and unclassified nodes followed the terrain (1.1 M tilted
-  nodes for a 300,000 cap: raising the cap is no fix). Now
-  `RoadBankingFilter.split` checks every way, then `within_budget` spends
-  the cap by class (`ROAD_RANK`: motorway .. tertiary, unclassified =
-  residential, living_street, service, track), the most tilted first;
-  airport roads always and first; output in file order. +47+011: all
-  tilted tertiary/residential/unclassified/service levelled, tracks 28 %
-  -> 1 %. Regression `fix168` byte-identical (under the cap). The NOTE
-  lists the left-out roads by class. 984 tests. CHANGES OUTPUT on tiles
-  that reach the cap (137 notes in the log; the tiles are not named).
+None.
 
 ## Coding style
 
