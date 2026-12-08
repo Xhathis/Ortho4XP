@@ -330,7 +330,129 @@ def classify_triangles(ele_lines):
 
 
 ################################################################################
-def post_process_nodes_altitudes(tile):
+# Triangle4XP's frame (#169). It triangulates the .node/.poly coordinates as
+# they are, tile-local degrees, and its angles, Delaunay circles and the
+# edge length of its curvature test (taken with the longitude scale on both
+# axes) all treat a degree of latitude as long as a degree of longitude. In
+# metres every triangle came out stretched north-south by 1/cos(lat): 1.48
+# on +47+011, 2.9 at 70N, so a capped tile spent its budget on triangles
+# twice to three times longer than wide. Meshing longitudes times
+# cos(mid latitude) makes the frame metric (one unit = lat_to_m metres both
+# ways); the output is scaled back before anything else reads it.
+METRIC_SNAP_DEG = 1e-11  # ~1 micrometre
+
+
+def metric_scale(lat):
+    """The longitude factor of tile lat's metric frame."""
+    return cos((lat + 0.5) * pi / 180)
+
+
+def _scaled_x_line(line, k, col=1):
+    fields = line.split()
+    fields[col] = "{:.17g}".format(float(fields[col]) * k)
+    return " ".join(fields)
+
+
+def _data_lines(text):
+    return [
+        line for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
+def scale_node_text(text, k):
+    """A Triangle .node file with its x coordinates times k."""
+    lines = _data_lines(text)
+    n = int(lines[0].split()[0])
+    return "\n".join(
+        [lines[0]] + [_scaled_x_line(line, k) for line in lines[1 : n + 1]]
+    ) + "\n"
+
+
+def scale_poly_text(text, k):
+    """A Triangle .poly file with every x coordinate (vertices, holes,
+    region seeds) times k; segments are vertex numbers, left as they are."""
+    lines = _data_lines(text)
+    out = []
+    i = 0
+
+    def block(scaled):
+        nonlocal i
+        if i >= len(lines):
+            return
+        n = int(lines[i].split()[0])
+        out.append(lines[i])
+        body = lines[i + 1 : i + 1 + n]
+        if scaled:
+            body = [_scaled_x_line(line, k) for line in body]
+        out.extend(body)
+        i += 1 + n
+
+    block(True)    # vertices (0 for Ortho4XP: they are in the .node)
+    block(False)   # segments
+    block(True)    # holes
+    block(True)    # regional attributes (seeds)
+    return "\n".join(out) + "\n"
+
+
+def scale_weight_map(weight_array, k):
+    """The 1001 x 1001 curv_tol weight map seen in the metric frame:
+    Triangle4XP looks it up at column round(1000 * x), and there x runs
+    from 0 to k."""
+    cols = numpy.minimum(numpy.round(numpy.arange(1001) / k), 1000)
+    return numpy.ascontiguousarray(weight_array[:, cols.astype(int)])
+
+
+def unscale_x(x_scaled, k, input_x):
+    """Tile-local longitudes of Triangle4XP's output vertices.
+
+    The input vertices come first in its output, in their order: they get
+    their exact input values back, so tile borders and the vertices
+    neighbouring tiles share stay bit for bit. A point it added on a
+    north-south segment (a texture grid line, x constant) snaps back onto
+    its line: x / k and back is not always exact.
+    """
+    x = numpy.asarray(x_scaled, dtype=numpy.float64) / k
+    n = len(input_x)
+    x[:n] = input_x
+    if n and len(x) > n:
+        grid = numpy.unique(input_x)
+        added = x[n:]
+        j = numpy.clip(numpy.searchsorted(grid, added), 1, max(len(grid) - 1, 1))
+        lo = grid[j - 1]
+        hi = grid[numpy.minimum(j, len(grid) - 1)]
+        near = numpy.where(added - lo <= hi - added, lo, hi)
+        snap = numpy.abs(near - added) <= METRIC_SNAP_DEG
+        added[snap] = near[snap]
+    return numpy.clip(x, 0.0, 1.0)
+
+
+def read_node_x(node_file):
+    """x of every vertex of an Ortho4XP .node file, in its order."""
+    with open(node_file, "r") as f:
+        lines = _data_lines(f.read())
+    n = int(lines[0].split()[0])
+    return numpy.array([float(line.split()[1]) for line in lines[1 : n + 1]])
+
+
+def metric_input_base(tile):
+    return os.path.join(
+        tile.build_dir,
+        "Data" + FNAMES.short_latlon(tile.lat, tile.lon) + ".metric",
+    )
+
+
+def remove_metric_files(tile):
+    base = metric_input_base(tile)
+    for ext in (".node", ".poly", ".1.node", ".1.ele", ".1.poly"):
+        try:
+            os.remove(base + ext)
+        except FileNotFoundError:
+            pass
+
+
+################################################################################
+def post_process_nodes_altitudes(tile, metric_k=None, input_x=None):
     with open(FNAMES.output_node_file(tile), "r") as f_node:
         init_line_f_node = f_node.readline()
         nbr_pt = int(init_line_f_node.split()[0])
@@ -341,6 +463,8 @@ def post_process_nodes_altitudes(tile):
                 float(x) for x in f_node.readline().split()[1:7]
             ]
         end_line_f_node = f_node.readline()
+    if metric_k:
+        vertices[0::6] = unscale_x(vertices[0::6], metric_k, input_x)
     UI.vprint(1, "-> Post processing of altitudes according to vector data")
     with open(FNAMES.output_ele_file(tile), "r") as f_ele:
         nbr_tri = int(f_ele.readline().split()[0])
@@ -744,8 +868,37 @@ def build_mesh(tile):
         UI.exit_message_and_bottom_line("")
         UI.red_flag = True
         return 0
+    # The metric frame (#169); --iterate refines the previous output,
+    # which is in degrees, so it stays in degrees.
+    metric_k = None if tile.iterate else metric_scale(tile.lat)
+    if metric_k:
+        weight_array = scale_weight_map(weight_array, metric_k)
     weight_array.tofile(weight_file)
     del weight_array
+    if metric_k:
+        metric_base = metric_input_base(tile)
+        try:
+            input_x = read_node_x(node_file)
+            with open(node_file, "r") as f:
+                text = f.read()
+            with open(metric_base + ".node", "w") as f:
+                f.write(scale_node_text(text, metric_k))
+            with open(poly_file, "r") as f:
+                text = f.read()
+            with open(metric_base + ".poly", "w") as f:
+                f.write(scale_poly_text(text, metric_k))
+            del text
+        except (OSError, ValueError, IndexError) as e:
+            remove_metric_files(tile)
+            UI.exit_message_and_bottom_line(
+                "\nERROR: Could not write the mesh input in metres",
+                f"({type(e).__name__}: {e}).",
+            )
+            return 0
+        (scalx, x_scale, tri_poly) = (GEO.lat_to_m, metric_k,
+                                      metric_base + ".poly")
+    else:
+        (scalx, x_scale, tri_poly) = (GEO.lon_to_m(tile.lat), 1, poly_file)
 
     # Hack
     # Better meshes by not modifying curv_tol but having limit_tris set
@@ -756,19 +909,19 @@ def build_mesh(tile):
     mesh_cmd = [
         Triangle4XP_cmd.strip(),
         Tri_option.strip(),
-        "{:.9g}".format(GEO.lon_to_m(tile.lat)),
+        "{:.9g}".format(scalx),
         "{:.9g}".format(GEO.lat_to_m),
         "{:n}".format(tile.dem.nxdem),
         "{:n}".format(tile.dem.nydem),
-        "{:.9g}".format(tile.dem.x0),
+        "{:.17g}".format(tile.dem.x0 * x_scale),
         "{:.9g}".format(tile.dem.y0),
-        "{:.9g}".format(tile.dem.x1),
+        "{:.17g}".format(tile.dem.x1 * x_scale),
         "{:.9g}".format(tile.dem.y1),
         "{:.9g}".format(tile.dem.nodata),
         "{:.9g}".format(tile.curvature_tol),
         alt_file,
         weight_file,
-        poly_file,
+        tri_poly,
     ]
 
     del tile.dem  # for machines with not much RAM, we do not need it anymore
@@ -805,6 +958,8 @@ def build_mesh(tile):
             if returncode == 0:
                 break
         else:
+            if metric_k:
+                remove_metric_files(tile)
             UI.exit_message_and_bottom_line(
                 "\nERROR: Triangle4XP really couldn't make it !\n\n",
                 "If the reason is not due to the limited amount of ",
@@ -816,11 +971,32 @@ def build_mesh(tile):
             )
             return 0
 
+    if metric_k:
+        # Its output under the usual names, for every later reader
+        for ext in (".node", ".ele", ".poly"):
+            out = metric_base + ".1" + ext
+            if os.path.isfile(out):
+                os.replace(out, os.path.join(
+                    tile.build_dir,
+                    "Data" + FNAMES.short_latlon(tile.lat, tile.lon) + ".1" + ext))
+        remove_metric_files(tile)
+
     if UI.red_flag:
         UI.exit_message_and_bottom_line()
         return 0
 
-    vertices = post_process_nodes_altitudes(tile)
+    vertices = post_process_nodes_altitudes(
+        tile, metric_k, input_x if metric_k else None)
+    if metric_k:
+        del input_x
+        poly_out = os.path.join(
+            tile.build_dir,
+            "Data" + FNAMES.short_latlon(tile.lat, tile.lon) + ".1.poly")
+        if os.path.isfile(poly_out):   # cleaning_level 0 keeps it
+            with open(poly_out, "r") as f:
+                text = f.read()
+            with open(poly_out, "w") as f:
+                f.write(scale_poly_text(text, 1 / metric_k))
 
     if UI.red_flag:
         UI.exit_message_and_bottom_line()
