@@ -2875,6 +2875,46 @@ each from dev f9b7376, merged into test a7adf50):
   `fix164_165` PASS (DSF byte-identical, masks 17/17, log identical);
   sims 15/15 on a7adf50.
 
+**#166-#167** (phase 4, 2026-12-07/08; one branch each from dev
+f9b7376, merged into test 260b613, dev fast-forwarded 2026-12-08):
+- **#166 runways followed the DEM's humps**, branch
+  `fix/straight-runways`, commit 88c9525. The degree-7 fit along the
+  centerline is replaced by a profile table: a robust line by default
+  (Theil-Sen start, asymmetric Tukey weights 3.0 above / 4.685 below), a
+  parabola or a knee (two grades, rounded) only when it is much better
+  (gain 0.7) and departs from the line by more than twice its own noise
+  (max(MAD, 0.5)); curvature capped (radius 30 km from 1,200 m, else
+  7.5 km; 1.5 % slope change from 1,200 m). Runway nodes take runway
+  fits only; the DEM is ramped to the profiles over 100 m (written back
+  to the .alt).
+  - Root cause of the YSSY 07/25 V (9 m): smooth_raster_over_airports
+    (apt_smoothing_pix 8, ~240 m) ran before the fits and turned DSM
+    building spikes into broad bumps the robust fit could not reject.
+    Fits now use `DEM.snapshot()` taken before the smoothing (returned
+    by smooth_raster_over_airports).
+  - Native-sample rule: `DEM.step_deg` is the file's own spacing (a 3"
+    HGT is upsampled to 3601 when read; `hgt_samples`). A curve or knee
+    needs >= 6 spacings, a knee's break >= 3 from each end (TNCS: 401 m
+    on 3" data is 4.4 spacings; a blurred sea cliff passed for a knee).
+  - Rejected: no knees from 1,200 m (loses ENVA, ENBR, BGSF, ENSB knees);
+    a running-median roughness (useless on bilinear samples).
+  - Step-2 meshes (`G:\Ortho4XP_tests\yssy166`), deviation from a line:
+    YSSY 8.1/6.1/2.1 m -> 0.46/1.26/0.27; LPMA 41 -> 0.15 (59 -> 33 m);
+    KTEX 25.5 -> straight; ENVA 3.33 -> 2.83 (knee kept); TNCS straight.
+    Survey of 30 runways at 21 airports: only TNCS and LFHU changed
+    against the smoothed-fit version; Courchevel and the Nordic knees
+    kept.
+  - +55+012 (fix166j and test166_167, DSF byte-identical): masks 17/17,
+    log identical; 12,991 pixels changed at 17 airfield spots, max
+    2.35 m (EKGH Groenholt); EKCH 1.68/0.74/0.73 -> 0.16/0.01/0.16.
+    CHANGES OUTPUT at every airport X-Plane does not flatten.
+- **#167 step 1 failed without pyosmium**, branch
+  `fix/osmium-requirement`, commit bb9db7d. ImportError is not a
+  GeofabrikError, so there was no Overpass fallback; `prepare_tiles`
+  checks for pyosmium first; requirements.txt pins osmium==4.3.2.
+- README rewritten for the fork (branch `fix/readme`, 989bed7).
+- Checks on test 260b613: 975 passed, 1 skipped, pyflakes 0.
+
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
 - Cached build ~110 s: step 1 ~44 s (Vector_Utils insert_edge/rtree
