@@ -85,7 +85,7 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #168). An open one is listed under
+- New issues are numbered on (next: #169). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
@@ -317,7 +317,20 @@ something.
 
 ## Open issues
 
-None.
+- **#168 the road-levelling budget went to tracks** (phase 4 item 3),
+  worktree `G:\Ortho4XP_wt\road-priority` (commit 5820198, on test).
+  max_levelled_segs was spent in OSM file order; on +47+011 tracks took
+  72 % of the small_roads budget and 66-84 % of the tilted tertiary,
+  residential and unclassified nodes followed the terrain (1.1 M tilted
+  nodes for a 300,000 cap: raising the cap is no fix). Now
+  `RoadBankingFilter.split` checks every way, then `within_budget` spends
+  the cap by class (`ROAD_RANK`: motorway .. tertiary, unclassified =
+  residential, living_street, service, track), the most tilted first;
+  airport roads always and first; output in file order. +47+011: all
+  tilted tertiary/residential/unclassified/service levelled, tracks 28 %
+  -> 1 %. Regression `fix168` byte-identical (under the cap). The NOTE
+  lists the left-out roads by class. 984 tests. CHANGES OUTPUT on tiles
+  that reach the cap (137 notes in the log; the tiles are not named).
 
 ## Coding style
 
