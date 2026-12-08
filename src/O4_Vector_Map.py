@@ -1,8 +1,10 @@
+import collections
 import os
 import time
 from math import pi, sin, cos, sqrt, atan, exp
 import numpy
 from shapely import geometry, ops
+from shapely.errors import ShapelyError
 
 # from PIL import Image, ImageDraw, ImageFilter
 import O4_DEM_Utils as DEM
@@ -384,18 +386,62 @@ def include_airports(vector_map, tile):
 
 
 ################################################################################
-class RoadBankingFilter:
-    """Whether a road way gets levelled (OSM_to_MultiLineString's filter).
+# Which tilted roads max_levelled_segs is spent on first (#168). In file
+# order, the tracks of a dense tile used most of it (+47+011: 72 %) and left
+# tertiary and residential roads tilted. Roads X-Plane draws and autogen
+# lines go first; tracks, often under forest, last.
+ROAD_RANK = {
+    "motorway": 0, "motorway_link": 0, "trunk": 1, "trunk_link": 1,
+    "primary": 2, "primary_link": 2, "rail": 2, "light_rail": 2,
+    "narrow_gauge": 2, "secondary": 3, "secondary_link": 3,
+    "tertiary": 4, "tertiary_link": 4, "unclassified": 5, "residential": 5,
+    "living_street": 6, "service": 7, "track": 8,
+}
+AIRPORT_RANK = -1
 
-    Past tile.max_levelled_segs no more roads are checked (an airport road
-    still is); the ways left out that way are counted in skipped, so the
-    log can say the cap was reached (#150), which it never did.
+
+def road_class(tags):
+    return tags.get("highway") or tags.get("railway") or "?"
+
+
+def road_rank(cls):
+    return ROAD_RANK.get(cls, max(ROAD_RANK.values()) + 1)
+
+
+def within_budget(cands, cap):
+    """Which of cands, (rank, banking, nodes) in file order, are levelled.
+
+    By rank, then the most tilted, then file order, while the node count is
+    under cap; rank AIRPORT_RANK always, and counted first. Under the cap
+    that is every candidate, as with the file-order rule it replaces.
     """
+    order = sorted(range(len(cands)),
+                   key=lambda i: (cands[i][0], -cands[i][1], i))
+    chosen = [False] * len(cands)
+    used = 0
+    for i in order:
+        (rank, _, nodes) = cands[i]
+        if rank != AIRPORT_RANK and used >= cap:
+            continue
+        chosen[i] = True
+        used += nodes
+    return chosen
+
+
+class RoadBankingFilter:
+    """Which road ways get levelled: the tilted ones (and any touching an
+    airport), up to tile.max_levelled_segs nodes per layer, the most
+    important first (#168). The tilted ways the cap leaves out are counted
+    by class in left_out, so the log can say so (#150)."""
 
     def __init__(self, tile, apt_array):
         self.tile = tile
         self.apt_array = apt_array
-        self.skipped = 0
+        self.left_out = collections.Counter()
+
+    @property
+    def skipped(self):
+        return sum(self.left_out.values())
 
     def _at_airport(self, point):
         (col, row) = numpy.minimum(
@@ -403,20 +449,61 @@ class RoadBankingFilter:
         )
         return bool(self.apt_array[int(1000 - row), int(col)])
 
-    def __call__(self, way, filtered_segs):
-        if self._at_airport(way[0]) or self._at_airport(way[-1]):
-            return True
+    def banking(self, way):
+        """Largest height change across a lane, in m (nodata ignored)."""
         tile = self.tile
-        if filtered_segs >= tile.max_levelled_segs:
-            self.skipped += 1
-            return False
-        return bool((
-            numpy.abs(
-                tile.dem.alt_vec(way)
-                - tile.dem.alt_vec(VECT.shift_way(way, tile.lane_width))
-            )
-            >= tile.road_banking_limit
-        ).any())
+        d = numpy.abs(
+            tile.dem.alt_vec(way)
+            - tile.dem.alt_vec(VECT.shift_way(way, tile.lane_width))
+        )
+        d = d[~numpy.isnan(d)]
+        return float(d.max()) if d.size else 0.0
+
+    def split(self, layer, tags_for_exclusion):
+        """(levelled, other) MultiLineStrings of the layer's ways, each in
+        file order; ways with a tag of tags_for_exclusion in neither."""
+        tile = self.tile
+        origin = numpy.array([[tile.lon, tile.lat]], dtype=numpy.float64)
+        (lines, cands, classes) = ([], [], [])
+        todo = len(layer.dicosmfirst["w"])
+        step = int(todo / 100) + 1
+        for (done, wayid) in enumerate(layer.dicosmfirst["w"]):
+            if done % step == 0:
+                UI.progress_bar(1, int(100 * done / todo))
+            tags = layer.dicosmtags["w"].get(wayid, {})
+            if tags_for_exclusion and not tags_for_exclusion.isdisjoint(tags):
+                continue
+            way = numpy.round(numpy.array(
+                [layer.dicosmn[n] for n in layer.dicosmw[wayid]],
+                dtype=numpy.float64) - origin, 7)
+            try:
+                line = geometry.LineString(way)
+            except (ShapelyError, ValueError):
+                continue
+            if self._at_airport(way[0]) or self._at_airport(way[-1]):
+                cand = (AIRPORT_RANK, 0.0, len(way))
+            else:
+                bank = self.banking(way)
+                cand = ((road_rank(road_class(tags)), bank, len(way))
+                        if bank >= tile.road_banking_limit else None)
+            lines.append(line)
+            cands.append(cand)
+            classes.append(road_class(tags))
+        UI.progress_bar(1, 100)
+        idx = [i for (i, c) in enumerate(cands) if c]
+        taken = within_budget([cands[i] for i in idx], tile.max_levelled_segs)
+        chosen = {i for (i, t) in zip(idx, taken) if t}
+        for i in idx:
+            if i not in chosen:
+                self.left_out[classes[i]] += 1
+        UI.vprint(2, "      Number of filtered segs :",
+                  sum(cands[i][2] for i in chosen))
+        return (
+            geometry.MultiLineString(
+                [g for (i, g) in enumerate(lines) if i in chosen]),
+            geometry.MultiLineString(
+                [g for (i, g) in enumerate(lines) if i not in chosen]),
+        )
 
 
 def include_roads(vector_map, tile, apt_array, apt_area):
@@ -444,13 +531,8 @@ def include_roads(vector_map, tile, apt_array, apt_area):
     ):
         return 0
     UI.vprint(1, "    * Checking which large roads need leveling.")
-    (road_network_banked, road_network_flat) = OSM.OSM_to_MultiLineString(
-        road_layer,
-        tile.lat,
-        tile.lon,
-        tags_for_exclusion,
-        road_is_too_much_banked,
-    )
+    (road_network_banked, road_network_flat) = road_is_too_much_banked.split(
+        road_layer, tags_for_exclusion)
     if UI.red_flag:
         return 0
     if tile.road_level >= 2:
@@ -470,24 +552,23 @@ def include_roads(vector_map, tile, apt_array, apt_area):
         (
             road_network_banked_2,
             road_network_flat_2,
-        ) = OSM.OSM_to_MultiLineString(
-            road_layer,
-            tile.lat,
-            tile.lon,
-            tags_for_exclusion,
-            road_is_too_much_banked,
-        )
+        ) = road_is_too_much_banked.split(road_layer, tags_for_exclusion)
         UI.vprint(3, "Time for check :", time.time() - timer)
         road_network_banked = geometry.MultiLineString(
             list(road_network_banked.geoms) + list(road_network_banked_2.geoms)
         )
     if road_is_too_much_banked.skipped:
         # Each of the two road layers has its own cap (the count restarts).
+        left_out = ", ".join(
+            f"{n} {cls}" for (cls, n) in sorted(
+                road_is_too_much_banked.left_out.items(),
+                key=lambda kv: road_rank(kv[0]), reverse=True))
         UI.lvprint(
             1,
             f"   NOTE: max_levelled_segs ({tile.max_levelled_segs}) reached,"
-            f" {road_is_too_much_banked.skipped} road(s) not checked for"
-            " levelling (they follow the terrain).",
+            f" {road_is_too_much_banked.skipped} tilted road(s) not levelled"
+            f" (they follow the terrain): {left_out}. The budget went to the"
+            " larger roads first.",
         )
     if not road_network_banked.is_empty:
         UI.vprint(1, "    * Buffering banked road network as multipolygon.")
