@@ -245,9 +245,11 @@ something.
   Deferred (the user, 2026-12-07): refresh them with
   `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
   FR stays out of overpass_servers.txt.
-- `dev` = `test` (2026-12-07), pushed: issues #1-#163 fixed (936 unit
-  tests, regression PASS on 5a22a0f_frozen, sims 15/15; GUI smoke 11/11
-  last run 2026-12-07).
+- `dev` = `test` (2026-12-08, 260b613), pushed: issues #1-#167 fixed
+  (975 unit tests; sims 15/15 last run on a7adf50; GUI smoke 11/11 last
+  run 2026-12-07). #166 changes the DSF at airports, so the regression
+  against 5a22a0f_frozen now reports a DSF difference (expected: the
+  fix166j/test166_167 DSF); a new baseline is due.
   After #151/#152 every tile's water and big_roads caches are made
   again from the store at its next step 1; #155 changes every tile's
   mesh at its next step 2. The user viewed +60+006 (15 M, #155) on
@@ -316,32 +318,7 @@ something.
 
 ## Open issues
 
-- **#166 runways follow the DEM's humps** (phase 4, improvement 1),
-  worktree `G:\Ortho4XP_wt\straight-runways` (commit 88c9525, on test): the degree-7
-  fit along the centerline is replaced by a profile table: a robust line
-  by default (Theil-Sen start, asymmetric Tukey weights), a parabola or
-  a knee (two grades, rounded) only when it is much better and departs
-  from the line by more than twice its own noise; curvature capped
-  (radius 30 km from 1,200 m, else 7.5 km; 1.5 % slope change from
-  1,200 m). Runways are fitted to the DEM as read: the airport smoothing
-  (apt_smoothing_pix) made DSM buildings look like terrain (YSSY 07/25
-  got a 9 m V); `DEM.snapshot`, returned by smooth_raster_over_airports.
-  A curve or knee needs >= 6 of the DEM's own sample spacings
-  (`DEM.step_deg`: a 3" HGT is upsampled when read), a knee's break 3
-  from each end (TNCS on 3" data took a blurred cliff for a knee).
-  Runway nodes take runway fits only; the DEM is ramped to the profiles
-  over 100 m (written back to the .alt). Old/new step-2 meshes
-  2026-12-08: YSSY 8.1/6.1/2.1 m from a line -> 0.5/1.3/0.3, LPMA's 56 m
-  dip over the sea gone, KTEX 25 m dip -> straight, ENVA's knee kept,
-  TNCS straight; survey of 30 runways keeps Nordic knees and Courchevel.
-  +55+012 (fix166j): only 17 airfield spots change (max 2.35 m, EKGH),
-  EKCH straight. 964 tests. CHANGES OUTPUT at every airport X-Plane
-  does not flatten.
-- **#167 step 1 fails without pyosmium** (worktree
-  `G:\Ortho4XP_wt\osmium-requirement`, commit bb9db7d, on test): ImportError is not
-  a GeofabrikError, so there was no Overpass fallback; `prepare_tiles`
-  now checks for pyosmium first, and requirements.txt pins
-  osmium==4.3.2.
+None.
 
 ## Coding style
 
