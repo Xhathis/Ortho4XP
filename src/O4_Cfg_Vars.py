@@ -253,6 +253,11 @@ cfg_tile_vars = {
         "default": 0.5,
         "hint": "Extent (in km) around the coastline where coast_curv_tol applies.",
     },
+    "mesh_error_tol": {
+        "type": float,
+        "default": 0.0,
+        "hint": "If non zero, the mesh is refined by its measured height error instead of curvature_tol: a triangle is split while some elevation sample inside it is more than mesh_error_tol (in m, times the apt/coast weights) away from it, the largest errors first. With limit_tris as the budget, a small value (0.1) spends it where the mesh is furthest from the terrain.",
+    },
     "limit_tris": {
         "type": float,
         "default": 3.0,
@@ -469,6 +474,7 @@ list_mesh_vars = [
     "apt_curv_ext",
     "coast_curv_tol",
     "coast_curv_ext",
+    "mesh_error_tol",
     "limit_tris",
     "min_angle",
     "sea_smoothing_mode",
