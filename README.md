@@ -1,88 +1,193 @@
-# Ortho4XP
+# Ortho4XP (Xhathis fork)
+
 ![example](https://github.com/shred86/Ortho4XP/assets/32663154/f06ebfe5-ba1d-4f05-9439-8e569bd99ef5)
 
-Ortho4XP is a scenery generation tool for [X-Plane](https://www.x-plane.com). It creates the scenery base mesh and texture layer using external data and orthophoto sources.
+Ortho4XP builds orthophoto scenery for [X-Plane 12](https://www.x-plane.com).
+It makes the base mesh (terrain, water, airports) and its photo texture
+layer from elevation data, OpenStreetMap and imagery providers.
 
-This is a forked version of [Ortho4XP](https://github.com/oscarpilote/Ortho4XP) developed by [@oscarpilote](https://github.com/oscarpilote) which includes some updates, fixes and documentation. The official version is infrequently updated which is the reason I created this forked version to provide quicker updates and documentation.
+This fork builds on the work of others:
 
-The specific changes in this forked version:
+- [**oscarpilote/Ortho4XP**](https://github.com/oscarpilote/Ortho4XP) is the
+  original, by [@oscarpilote](https://github.com/oscarpilote).
+- [**shred86/Ortho4XP**](https://github.com/shred86/Ortho4XP), by
+  [@shred86](https://github.com/shred86), brought updated Python packages, a
+  reworked config window, and many fixes. Its README lists them. They are all
+  in this fork.
 
-#### General
-* Tile configurations are automatically loaded when the active tile is changed using the Tiles Collection and Management window. If a tile configuration doesn't exist, the global tile configuration settings are used. The tile configuration is not loaded if you manually type in coordinates to change the active tile.
-* Code changes to enable using [PyInstaller](https://pyinstaller.org/en/stable/) to bundle Ortho4XP and its dependencies into a single package.
+This fork set out to make large batch builds trustworthy:
+- find and fix bugs;
+- turn silent failures into clear errors;
+- let a batch of hundreds of tiles run unattended.
 
-#### Tiles Collection and Management
-* Batch building process modified in regards to configuration files. If a tile configuration exists, it will be used. If a tile configuration does not exist, the global configuration will be used.
-* "Read per tile cfg" removed and a "Override tile cfg" option added. This override setting allows you to force using the global configuration setting on all tiles, overriding any existing tile configurations.
-* Erased cached data feature works like batch building tiles now, meaning Shift-Click (red rectangle) to select tiles, choose deletion options, and click "Batch Delete". The batch delete has no effect on the active tile selection (yellow rectangle).
-* Display asterisk next to each tile zoom level number in the Tiles and configuration window if custom zoom levels have been specified.
-* Added ability to create a symlink to the yOrtho4XP_Overlays folder by pressing the "O" key in the Tiles Collection and Management window.
+It has built about 1,700 tiles: Scandinavia, Iceland, Greenland, Canada,
+Alaska, the Alps, Patagonia and islands worldwide. More than 160 issues are
+fixed. A few of them were upstream bugs that damaged built tiles without any
+message. 975 unit tests cover the fixes.
 
-#### Config
-* Ortho4XP Config window is now separated into three tabs: Tile Config, Global Config, and Application Config. 
-* When a tile configuration doesn't exist, the Tile Tab fields will become read-only. Clicking "Save Tile Cfg" in this case will make the fields become editable again since a tile configuration now exists.
-* Text added at the top of the Tile Tab window which provides information on whether a tile configuration was loaded, or global defaults are being used.
-* "Apply" buttons removed since this occurs automatically when a tile is changed, and the configuration is loaded. It also occurs when you click "Save".
-* A "Reset to Global" button was added to the Tile Config tab which will reset the tile settings to the global tile config settings. If custom zones exist, a prompt asserts asking to save the zones. You still must select "Save Tile Config" if you want to save the changes. 
-* A "Reset to Defaults" button was added as a part of the Global Config and Application Config tabs which will reset the tile and application settings to the application defaults. You still must select "Save Tile Config" if you want to save the changes. These buttons are independent of each other so if you're on the Global Config tab, it will reset just the tile settings in your global config and if you're on the Application Config tab, it will reset just the application settings in your global config.
-* "Load Backup Cfg" buttons added to the Tile, Global, and Application Config tabs which loads settings from a backup config file (if available).
-* Added ability to set an alternate `custom_overlay_src` directory to resolve an issue for some users. The default X-Plane scenery files are split up between `/X-Plane 12/Global Scenery/X-Plane Global Scenery` and `/X-Plane 12/Global Scenery/X-Plane Demo Areas`. So if you set `custom_overlay_src` to the first directory and try to batch build a bunch of tiles, you might get an error that the .dsf file can't be found if it's a location where the .dsf files are located in the second directory.
-* The `custom_dem` and `fill_nodata` settings are now saved to the global configuration.
-* Prompt user if attempting to close the application or config window with unsaved changes.
-* Prompt user if attempting to change the active tile with unsaved changes on the Tile Tab in the config window.
-* Prompt user if attempting to build tiles with unsaved changes in the config window.
-* Backup of the tile configuration is created when using the "Save Tile Config" button (previously was only during a tile build process).
-* Default `imprint_mask_to_dds` to `False` to prevent issues with `water_tech=XP12`.
-* Added a new setting `max_download_slots` to support a new feature allowing users to specify number of parallel threads for imagery download. @tlinkin
-* Setting `max_convert_slots` can now be manually specified by the user.
-* Refactored `get_overpass_data` function: moved overpass servers to external overpass_servers.txt file, specified a user-agent, and using different OSM server on each request.
+> **Platform:** developed and tested on **Windows** with Python 3.13 only.
+> The Linux and macOS code paths are kept but not tested here, and their
+> bundled Triangle4XP was not rebuilt.
 
-#### Miscellaneous
-* Automatically saves the same data (active tile, default provider, default zoom level and base folder) that the power button icon does when you close the application using the operating system close button.
-* Additional console messages addeded to provide more feedback. These are categorized with a verbosity setting of 1 (default).
-* Attempt to redownload images (only once) that were not properly downloaded (white squares) if using "All in one" or batch build.
-* "Part of image could not be obtained" error will now show a summary message at the end of a batch build or "All in one" if redownload was unsuccessful.
-* Minor visual tweaks which included moving the "Refresh" and "Exit" buttons to the bottom of the left side in the Tiles collection and management window to better illustrate the "Refresh" button is not tied to Batch Build only.
-* Includes Windows Python dependency wheel files for gdal and scikit-fmm.
-* Updated Python and pin requirements to latest working versions.
-* Adds a bash script to automate the setup process for those that prefer not to use the packaged version.
-* Removed Maxar and Mapbox image providers which are no longer publically available.
-* Update overpass servers.
-* Include 7-zip executable for Mac.
-* Update EOX url template and deleted the broken EOX2.lay file. @A346fan
-* Updated Windows & Linux nvcompress to latest version. @tlinkin
-* Use DDSTool instead of nvcompress for Mac.
-* Update DFSTool to latest version 24-5.
-* Removed unused tools.
-* Update numpy to 2.3.4 and included specific .whl file for Python 3.13 to avoid an issue on Mac.
+## What is different
 
-#### Bug Fixes
-* If one-click symlink feature is used, added removal of symlink when "Erase cached data" "Tile (whole)" option is used.
-* Fixed zones being saved to tile configuration that were outside of the tile location.
-* Fixed a bug where symlinks weren't automatically deleted if you used the Erased cached data - Tile (whole) option.
-* Fixed a bug if you created zones on a tile then clicked "Apply" (which no longer exists as a button) before saving the tile config, it would delete your zones.
-* Fixed Viewfinderpanorama elevation source for certain regions of the world.
-* Fixed Here (https://wego.here.com/) image provider API key.
-* Fixed issue in certain coastal regions where .dds files were being deleted with cleaning_level set to 2 or higher.
-* Corrected a few typos in setting descriptions.
-* Default `imprint_mask_to_dds` to `False` to prevent issues when using `water_tech=XP12`.
-* Fixed a bug with random OSM server selection not working correctly.
-* Include recompiled version of Triangle4XP.exe with MinGW-GCC for Windows users to resolve an [issue](https://github.com/oscarpilote/Ortho4XP/issues/282).
-* Fixed a bug when using manually installed dem files were not being used on certain tiles.
-* Fixed a bug and improved handling of complex meshes (e.g., +30-085) that would cause the build process to get stuck.
-* Fixed and improved automatically trying a lower `min_angle` value when the current value fails.
-* Reverted to previous triangle.exe to fix issues with creation of extent masks and certain providers.
-* Fixed issue with latest version of shapely.
-* Fixed OSM.lay provider to resolve 403 error with "Preview / Custom Zoom levels" window. @d41k4n
-* Fixed issue in Triangle4XP.c with `scaly2` and rebuilt Triangle4XP executables for Windows, Mac (Universal) and Linux.
-* Fixed redundant output supression with `subprocess.call`.
-* Fixed temporary tif not being removed in `convert_texture` function.
-* Update deprecated pillow method `BICUBIC` with `Resampling.BICUBIC`.
+### Scenery quality
 
-## Installation
+- **Airports that X-Plane flattens.** These are airports with
+  `1302 flatten 1` in X-Plane's apt.dat. They are now built flat at the
+  airport elevation, with a 100 m ramp to the terrain, so their edges show no
+  vertical walls.
+  - X-Plane's own flatten reaches far beyond the airport. So the fork writes
+    those airports' gateway entries, without the flatten line, to an override
+    pack, `yOrtho4XP_Airports`.
+  - Link that pack in Custom Scenery above Global Airports.
+- **DSF precision (upstream bug).** In the deeper point pools of a DSF,
+  vertices were stored with too few bits. Imagery could end up as much as
+  100 m off, and some triangles were dropped.
+- **Mesh:**
+  - Near-coincident vertices no longer produce fans of thousands of
+    triangles at one point. Those fans made tiles slow to load and streaked
+    lakes.
+  - The bundled Windows Triangle4XP had too small a stack and crashed on
+    detailed tiles. Those tiles were then meshed with a lower `min_angle`
+    than set. It is now rebuilt with a larger stack.
+- **Water:**
+  - Lakes are flat along their whole shore.
+  - Intermittent and seasonal water is no longer drawn as permanent lakes.
+  - Old-style multipolygons are no longer lost, nor are islets made only of
+    coast nodes.
+  - XP12 water depth is now right in small coves.
+- **Roads:**
+  - `*_link` roads are included.
+  - Once the `max_levelled_segs` budget is used up, the remaining roads
+    follow the terrain. The log now says so.
+- **Imagery gaps.** Where the chosen provider has no image at the zoom level
+  asked, the `imagery_fallback` providers fill the gap (Arc, then BI, by
+  default). Only after that does the provider's own blurrier lower level get
+  used.
+- **Elevation.** Fixes cover Viewfinder zone selection, the NED tile id,
+  holes in the data, and the resolution read from files.
 
-For installation instructions, refer to the [Installation page](https://github.com/shred86/Ortho4XP/wiki/Installation) in the [Wiki](https://github.com/shred86/Ortho4XP/wiki).
+### Batch builds
+
+- **Parallel batches.** `batch_parallel_tiles` sets how many tiles build at
+  once, each in its own process.
+- **A failed tile does not stop the batch.**
+  - Failures are listed at the end.
+  - An Overpass outage pauses the batch and retries, instead of failing every
+    tile.
+- **Unfinished tiles** of an interrupted batch are kept in
+  `.last_batch_tiles.txt`. The tile window selects them again.
+- **Tile check** (`tile_check`, on by default).
+  - After step 3, the new DSF is read back and checked for faults that
+    earlier versions left without any error: triangle hotspots, long land
+    triangles, misplaced texture coordinates, missing files.
+  - Faults are logged and listed at the end of the batch.
+- **Errors are errors.**
+  - A step that cannot do its job stops with an ERROR and a reason. It no
+    longer goes on to build a broken tile.
+  - Files that a later step reads are written atomically. An interrupted
+    build never leaves a cut-off file behind to be reused.
+
+### OpenStreetMap data
+
+- **Geofabrik extracts** (`osm_source = geofabrik`, the default).
+  - Step 1 reads a tile's OSM data from Geofabrik's regional extracts. Each
+    extract is downloaded once, then kept up to date with Geofabrik's daily
+    changes.
+  - For many tiles this is much faster than Overpass, and lighter on the
+    servers.
+  - Overpass remains the backup for anything an extract cannot give.
+- **Data age.** `osm_cache_max_age` (days) refreshes a tile's cached OSM
+  layers when its step 1 runs. `geofabrik_max_age` sets how old an extract
+  may get.
+- **Overpass:**
+  - one request per layer, and at most two at a time;
+  - a shared record of failing servers: a server is skipped for 15 minutes
+    after 3 failures;
+  - a cached layer that no longer fits the settings is fetched again rather
+    than reused.
+
+### Other changes
+
+- Settings from `Ortho4XP.cfg`, tile configs and the command line are
+  checked. A bad value is reported with its line, not silently replaced.
+- `keep_dsf_backup`: step 3 keeps the previous DSF as `.dsf.bak` (the
+  default). When it is off, the old DSF is replaced only once the new one is
+  complete.
+- The GUI:
+  - keeps a typed tile's own settings;
+  - saves zones only inside their tile;
+  - no longer loses unsaved work when you change tile.
+- Dead code is removed: `src/Unused`, disabled blocks, and the unreachable
+  SRTM download.
+
+## New settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `batch_parallel_tiles` | 1 | Tiles a batch builds at the same time |
+| `osm_source` | geofabrik | `geofabrik` or `overpass` for step 1's OSM data |
+| `geofabrik_max_age` | 1.0 | Days before an extract gets Geofabrik's daily changes |
+| `osm_cache_max_age` | 0 | Days before a cached OSM layer is refreshed (0: never) |
+| `imagery_fallback` | Arc, BI | Providers that fill gaps in a texture's own provider |
+| `xp_flatten_airports` | True | Build airports X-Plane flattens flat, with a ramp |
+| `tile_check` | True | Check each new DSF after step 3 |
+| `keep_dsf_backup` | True | Keep the previous DSF as `.dsf.bak` |
+
+`max_download_slots` and `max_convert_slots` come from shred86's fork.
+Every setting has a hint in the config window.
+
+## Command-line tools
+
+Run these from the Ortho4XP folder, with Ortho4XP's Python:
+
+- `prepare_osm_extracts.py --tile-file LIST [--dry-run]` downloads and
+  prepares the Geofabrik extracts that a list of tiles needs, before a
+  batch.
+- `check_osm_cache.py [tiles]` reports which tiles' cached OSM layers are
+  out of date.
+- `Ortho4XP.py LAT LON [provider zl]` builds one tile without the GUI.
+
+## Installation (Windows)
+
+1. Install [Python 3.13](https://www.python.org/downloads/). The bundled
+   `gdal` and `scikit-fmm` wheels in `Utils\win` are built for 3.13.
+2. Run `install_windows.bat`. It makes a `venv` and installs the bundled
+   wheels and `requirements.txt` (with pyosmium, which reads the Geofabrik
+   extracts).
+3. Start Ortho4XP with `start_windows.bat`.
+
+Then point Ortho4XP at X-Plane's scenery:
+- set `custom_overlay_src` to
+  `X-Plane 12\Global Scenery\X-Plane Global Scenery`;
+- set `custom_overlay_src_alternate` to `X-Plane 12\Global Scenery\X-Plane
+  Demo Areas`.
+
+Ortho4XP never writes into the X-Plane folder. Link the built packs into
+`Custom Scenery` yourself: `Tiles\zOrtho4XP_*`, `yOrtho4XP_Overlays` and
+`yOrtho4XP_Airports`.
+
+For general use of Ortho4XP, see the
+[wiki](https://github.com/shred86/Ortho4XP/wiki).
+
+## Development
+
+```
+venv\Scripts\pip install -r requirements-dev.txt
+venv\Scripts\python -m pytest
+```
+
+The tests run in an empty temporary folder and never touch your tiles,
+caches or config.
 
 ## Support
 
-Troubleshooting steps for some issues are provided in the [Wiki FAQ](https://github.com/shred86/Ortho4XP/wiki/FAQ). For additional support or questions, refer to the [Ortho4XP forum](https://forums.x-plane.org/index.php?/forums/forum/322-ortho4xp/) at [X-Plane.org](https://forums.x-plane.org).
+For general Ortho4XP questions, see the
+[Ortho4XP forum](https://forums.x-plane.org/index.php?/forums/forum/322-ortho4xp/)
+at X-Plane.org.
+
+## Licence
+
+GPL v3, as the original: see `Licence/`. Copyright Oscar Pilote 2014-2018,
+with the contributors of the forks above.
