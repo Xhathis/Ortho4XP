@@ -2915,6 +2915,31 @@ f9b7376, merged into test 260b613, dev fast-forwarded 2026-12-08):
 - README rewritten for the fork (branch `fix/readme`, 989bed7).
 - Checks on test 260b613: 975 passed, 1 skipped, pyflakes 0.
 
+**#168** (phase 4, 2026-12-08; branch `fix/road-priority` from dev
+7ae452e, merged into test 7cf8df3, dev fast-forwarded 2026-12-08):
+- **#168 the road-levelling budget went to tracks**, commit 5820198.
+  max_levelled_segs was spent in OSM file order; on +47+011 tracks took
+  72 % of the small_roads budget and 66-84 % of the tilted tertiary,
+  residential and unclassified nodes followed the terrain (1.1 M tilted
+  nodes for a 300,000 cap: raising the cap is no fix). Now
+  `RoadBankingFilter.split` checks every way, then `within_budget` spends
+  the cap by class (`ROAD_RANK`: motorway .. tertiary, unclassified =
+  residential, living_street, service, track), the most tilted first;
+  airport roads always and first; output in file order (a tile under
+  the cap is byte-identical). The NOTE lists the left-out roads by
+  class. CHANGES OUTPUT on tiles that reach the cap (137 notes in the
+  log; the tiles are not named).
+- Test build +47+011 steps 1-2 (`G:\Ortho4XP_tests\road168`,
+  `compare_roads.py`: mesh height 4 m across the lane at 20,000 tilted
+  nodes per class), median step old -> new: tertiary 0.16 -> 0.01 m,
+  residential 0.28 -> 0.02, unclassified 0.24 -> 0.01, living_street
+  0.21 -> 0.04, service 0.23 -> 0.15, track 0.47 -> 0.91 (tracks follow
+  the terrain, DEM 0.88). 15.20 -> 15.17 M triangles. NOTE: 34,593
+  tracks and 7,827 service roads left out (a quick script without
+  VECT.scalx had predicted every service road levelled).
+- Checks on test 1e5f8cf: 984 passed, pyflakes 0; regression `fix168`
+  PASS (byte-identical, +55+012 is under the cap).
+
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
 - Cached build ~110 s: step 1 ~44 s (Vector_Utils insert_edge/rtree
