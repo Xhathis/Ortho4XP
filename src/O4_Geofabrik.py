@@ -41,6 +41,7 @@ import csv
 import datetime
 import hashlib
 import json
+import importlib
 import os
 import subprocess
 import sys
@@ -1195,6 +1196,18 @@ def plan_tiles(wanted, regions):
     return (plan, left, sea)
 
 
+def pyosmium_missing():
+    """Why the extracts cannot be read, or None: pyosmium (the osmium
+    package) reads them and applies Geofabrik's daily changes."""
+    try:
+        importlib.import_module("osmium")
+    except ImportError as e:
+        return (f"pyosmium is not installed ({e}); install it with "
+                "'pip install osmium' in Ortho4XP's Python, or set "
+                "osm_source to overpass")
+    return None
+
+
 def prepare_tiles(wanted, write=True):
     """Prepare answers for wanted {(lat, lon): {layer: statements}}.
 
@@ -1207,6 +1220,12 @@ def prepare_tiles(wanted, write=True):
     """
     if not wanted:
         return ({}, {})
+    # Before any download: without pyosmium no extract can be read, and the
+    # ImportError was no GeofabrikError, so it failed step 1 instead of
+    # leaving the tile to Overpass (#167; it was missing from requirements).
+    missing = pyosmium_missing()
+    if missing:
+        raise GeofabrikError(missing)
     # A new preparation (the next batch or build) may try failed files again.
     _failed_downloads.clear()
     _failed_updates.clear()

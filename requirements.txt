@@ -1,4 +1,5 @@
 numpy==2.4.4
+osmium==4.3.2
 pillow==12.2.0
 pyproj==3.7.2
 requests==2.33.1
