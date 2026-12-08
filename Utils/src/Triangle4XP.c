@@ -439,6 +439,13 @@ float *hme;
 double curv_tol2;
 #define CURV_LIMITER 8
 
+/* Split test by measured height error (#170): the largest
+ * |DEM - triangle plane| over the DEM samples inside a triangle, times
+ * the curv_tol weight map, against err_tol (metres). Optional last
+ * argument; absent or <= 0: the curvature test above. */
+double err_tol = 0;
+float *wpix = NULL; /* curv_tol weight per DEM sample */
+
 /************************* End of : Added for Triangle4XP      ***************/
 
 /* A few forward declarations.                                               */
@@ -3384,6 +3391,9 @@ void parsecommandline(int argc, char **argv, struct behavior *b)
 					FILENAMESIZE - 1);
 				b->innodefilename[FILENAMESIZE - 1] = '\0';
 			}
+			if (i == STARTINDEX + 14) {
+				err_tol = atof(argv[i]);
+			}
 		}
 #endif /* not TRILIBRARY */
 	}
@@ -3593,6 +3603,15 @@ double altitude(REAL x, REAL y)
 	    alt[(nyp)*nxdem + nx] * (1 - rx) * ry +
 	    alt[(nyp)*nxdem + nxp] * rx * ry;
 	return z;
+}
+
+double altitude_in(REAL x, REAL y)
+{
+	x = x > X0 ? x : X0;
+	x = x < X1 ? x : X1;
+	y = y > Y0 ? y : Y0;
+	y = y < Y1 ? y : Y1;
+	return altitude(x, y);
 }
 
 void set_normal(REAL x, REAL y, REAL *u, REAL *v)
@@ -7294,7 +7313,57 @@ void testtriangle(struct mesh *m, struct behavior *b, struct otri *testtri)
 	miny = (torg[1] < tapex[1]) ? torg[1] : tapex[1];
 	miny = (tdest[1] < miny) ? tdest[1] : miny;
 	bool outside = (maxx < X0) || (minx > X1) || (maxy < Y0) || (miny > Y1);
-	if (!outside && maxedge2 > pix_x * pix_y) {
+	if (err_tol > 0 && !outside && maxedge2 > pix_x * pix_y) {
+		/* The plane through the vertex altitudes (as written to the
+		 * output: bilinear DEM, clamped to its extent) against every
+		 * DEM sample inside the triangle; the worst first (key
+		 * 1/ratio). */
+		double ax = torg[0], ay = torg[1], bx = tdest[0], by = tdest[1];
+		double cx = tapex[0], cy = tapex[1];
+		double za = altitude_in(ax, ay), zb = altitude_in(bx, by);
+		double zc = altitude_in(cx, cy);
+		double det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+		if (det != 0 && za != no_data && zb != no_data &&
+		    zc != no_data) {
+			int j0 = (int)ceil((minx - X0) / pix_x);
+			int j1 = (int)floor((maxx - X0) / pix_x);
+			int i0 = (int)ceil((Y1 - maxy) / pix_y);
+			int i1 = (int)floor((Y1 - miny) / pix_y);
+			j0 = j0 > 0 ? j0 : 0;
+			i0 = i0 > 0 ? i0 : 0;
+			j1 = j1 < nxdem - 1 ? j1 : nxdem - 1;
+			i1 = i1 < nydem - 1 ? i1 : nydem - 1;
+			double maxerr = 0;
+			double eps = -1e-12;
+			for (int i = i0; i <= i1; i++) {
+				double py = Y1 - i * pix_y;
+				for (int j = j0; j <= j1; j++) {
+					double px = X0 + j * pix_x;
+					double l0 = ((by - cy) * (px - cx) +
+						     (cx - bx) * (py - cy)) / det;
+					double l1 = ((cy - ay) * (px - cx) +
+						     (ax - cx) * (py - cy)) / det;
+					double l2 = 1 - l0 - l1;
+					if (l0 < eps || l1 < eps || l2 < eps)
+						continue;
+					float a = alt[(long)nxdem * i + j];
+					if (a == no_data)
+						continue;
+					double e = fabs(a - (l0 * za + l1 * zb +
+							     l2 * zc)) *
+						   wpix[(long)nxdem * i + j];
+					if (e > maxerr)
+						maxerr = e;
+				}
+			}
+			REAL ratio = maxerr / err_tol;
+			if (ratio > 1) {
+				enqueuebadtri(m, b, testtri, 1. / ratio, tapex,
+					      torg, tdest);
+				return;
+			}
+		}
+	} else if (err_tol <= 0 && !outside && maxedge2 > pix_x * pix_y) {
 		int jmin = floor((minx - X0) / pix_x) - 1;
 		jmin = (jmin > 0) ? jmin : 0;
 		int jmax = ceil((maxx - X0) / pix_x) - 1;
@@ -16559,6 +16628,13 @@ int main(int argc, char **argv)
 	printf("   Computing curvatures from altitudes.\n");
 	fflush(stdout);
 	hme = (float *)malloc(sizeof(float) * (nxdem - 2) * (nydem - 2));
+	if (err_tol > 0) {
+		wpix = (float *)malloc(sizeof(float) * nxdem * nydem);
+		for (long q = 0; q < (long)nxdem * nydem; q++)
+			wpix[q] = 1.0;
+		printf("   Split test: measured height error, tolerance %g m.\n",
+		       err_tol);
+	}
 	float limiter = CURV_LIMITER * inv_pix_x_m;
 	for (i = 1; i < (nydem - 1); i++) {
 		for (j = 1; j < (nxdem - 1); j++) {
@@ -16592,6 +16668,8 @@ int main(int argc, char **argv)
 			w = ((k >= 0) && (k < 1001) && (l >= 0) && (l < 1001))
 				? weight[1001 * l + k]
 				: 1.0;
+			if (wpix)
+				wpix[offset] = w;
 			float curv = fabs(aa + bb +
 					  signe * sqrt(pow(aa - bb, 2) +
 						       4 * pow(cc, 2))) /

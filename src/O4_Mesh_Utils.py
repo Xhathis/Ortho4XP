@@ -923,6 +923,11 @@ def build_mesh(tile):
         weight_file,
         tri_poly,
     ]
+    if tile.mesh_error_tol > 0:
+        # Split by measured height error (#170), an optional last
+        # argument: Triangle4XP builds without it (not rebuilt) ignore it
+        # and keep the curvature test.
+        mesh_cmd.append("{:.9g}".format(tile.mesh_error_tol))
 
     del tile.dem  # for machines with not much RAM, we do not need it anymore
     tile.dem = None
@@ -1013,6 +1018,8 @@ def build_mesh(tile):
             1, "NOTE: Triangle4XP used the whole limit_tris budget of tile",
             FNAMES.short_latlon(tile.lat, tile.lon),
             f"({tile.limit_tris} M triangles): parts of the mesh are",
+            f"coarser than mesh_error_tol {tile.mesh_error_tol} m asks."
+            if tile.mesh_error_tol > 0 else
             f"coarser than curvature_tol {tile.curvature_tol} asks.",
         )
 
