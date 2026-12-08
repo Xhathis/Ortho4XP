@@ -85,7 +85,7 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #169). An open one is listed under
+- New issues are numbered on (next: #170). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
@@ -167,6 +167,9 @@ something.
   NVMe (`F:\Ortho4XP_data`: OSM_data, Orthophotos, Elevation_data via the
   junctions). X-Plane 12 at `E:\X-Plane 12`.
 - `Ortho4XP.cfg` (gitignored, the user's): curvature_tol 0.25,
+  apt_curv_tol 0.125 (since 2026-12-08: airport weight 2; it was
+  0.25 = curvature_tol, weight 1, airport weighting off; set in all
+  1,739 tile configs, backup `cfg_backups\2026-12-08_apt_curv_tol`),
   limit_tris 15 (since 2026-11-27; 40 made X-Plane hang loading 650 MB
   DSFs), max_levelled_segs 300000 (since 2026-11-27), mesh_zl 18,
   min_angle 10, mask_zl 16, road_level 5, airport cover ZL18 for all
@@ -317,7 +320,39 @@ something.
 
 ## Open issues
 
-None.
+- **#169 Triangle4XP meshed in degrees** (phase 4, smart triangle
+  budget), worktree `G:\Ortho4XP_wt\mesh-metric` (commit 88f436f, on
+  test 3334738). Triangles came out stretched north-south by
+  1/cos(lat) in metres (1.48 measured on +47+011, 2.9 at 70N): angles,
+  Delaunay and the curvature test's edge length (scalx on both axes)
+  all worked in tile-local degrees. `build_mesh` now gives Triangle4XP
+  x times cos(mid lat) (.node, .poly holes/seeds, DEM x extent, weight
+  map via `scale_weight_map`, scalx = lat_to_m) and
+  `post_process_nodes_altitudes` scales back (`unscale_x`: input
+  vertices exact, points on north-south segments snapped); --iterate
+  stays in degrees. Test builds, steps 1-2 (`G:\Ortho4XP_tests\road168`,
+  `budget_where.py`: |mesh - DEM| at 600,000 land points, airports + 300 m
+  left out), same inputs, apt weight 2, 15 M cap: +47+011 RMSE 1.88 ->
+  1.80 m, p95 3.80 -> 3.61, p99 6.76 -> 6.42; +64-052 (Nuuk) 0.91 ->
+  0.78, p95 1.41 -> 1.13, p99 2.64 -> 2.01, BGGH approaches 0.79 -> 0.63.
+  Regression `fix169` FAIL as expected (app log identical; DSF and 5/17
+  masks differ; +55+012 is uncapped and refines more at the same
+  curvature_tol, 0.88 -> 1.04 M mesh triangles; tile_lint clean, slivers
+  321 -> 278, land area identical). 992 tests. CHANGES OUTPUT on every
+  tile: a new regression baseline is needed when it goes to dev.
+  Found while measuring the budget: airport weighting was off
+  (apt_curv_tol = curvature_tol), apt weight 2 on +47+011 gave the LOWI
+  3 km zone +45 % triangles and RMSE 1.74 -> 1.54; the largest errors
+  (10-50 m) are 56-75 deg cliffs at the 1" DEM spacing, not the budget.
+- **Next, #170 (proposed): split by measured error.** Experiment
+  `G:\Ortho4XP_tests\tri_err` (patch_err.py, Triangle4XP_err.exe, env
+  TRIANGLE4XP_ERR_TOL / _PRIO; unset = output identical to the bundled
+  exe): max |DEM - triangle plane| x weight over the DEM samples inside
+  the triangle replaces the curvature test, largest first. With #169,
+  tol 0.1 m, 15 M cap: +47+011 RMSE 1.80 -> 1.64, p95 3.61 -> 2.93,
+  approaches 1.31 -> 1.14; Nuuk 0.78 -> 0.71, p95 1.13 -> 0.88,
+  approaches 0.63 -> 0.54; step 2 time unchanged; tile_lint --mesh clean.
+  Error x sqrt(area) ranking was not better.
 
 ## Coding style
 
