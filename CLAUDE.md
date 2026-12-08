@@ -85,7 +85,7 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #170). An open one is listed under
+- New issues are numbered on (next: #171). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
@@ -344,15 +344,27 @@ something.
   (apt_curv_tol = curvature_tol), apt weight 2 on +47+011 gave the LOWI
   3 km zone +45 % triangles and RMSE 1.74 -> 1.54; the largest errors
   (10-50 m) are 56-75 deg cliffs at the 1" DEM spacing, not the budget.
-- **Next, #170 (proposed): split by measured error.** Experiment
-  `G:\Ortho4XP_tests\tri_err` (patch_err.py, Triangle4XP_err.exe, env
-  TRIANGLE4XP_ERR_TOL / _PRIO; unset = output identical to the bundled
-  exe): max |DEM - triangle plane| x weight over the DEM samples inside
-  the triangle replaces the curvature test, largest first. With #169,
-  tol 0.1 m, 15 M cap: +47+011 RMSE 1.80 -> 1.64, p95 3.61 -> 2.93,
-  approaches 1.31 -> 1.14; Nuuk 0.78 -> 0.71, p95 1.13 -> 0.88,
-  approaches 0.63 -> 0.54; step 2 time unchanged; tile_lint --mesh clean.
-  Error x sqrt(area) ranking was not better.
+- **#170 split by measured height error** (branch `fix/mesh-error`
+  from fix/mesh-metric, worktree `G:\Ortho4XP_wt\mesh-error`, commit
+  2976bcc, on test 3f9a7a5). New setting `mesh_error_tol` (m, default 0
+  = the curvature test): Triangle4XP's optional last argument; a
+  triangle is split while max |DEM - plane| x weight over the DEM
+  samples inside it is above it, the largest first. Linux/macOS exes
+  (not rebuilt) ignore the argument. Utils\win\Triangle4XP.exe rebuilt
+  (zig cc 0.17.1, #75 flags, pe_stack 256 MB); without the argument
+  identical output on +55+012 at 5 option sets
+  (`G:\Ortho4XP_tests\tri_err\eq\same_output.py`); -O3 and AVX2 builds
+  gave identical meshes and at most 5 % speed, not used (the user: as
+  is). Regression `fix170` (default 0): DSF and masks byte-identical to
+  fix169. Experiment with #169, tol 0.1, 15 M cap: +47+011 RMSE 1.80 ->
+  1.64, p95 3.61 -> 2.93, approaches 1.31 -> 1.14; Nuuk 0.78 -> 0.71,
+  p95 1.13 -> 0.88, approaches 0.63 -> 0.54; step 2 time unchanged;
+  tile_lint --mesh clean. Uncapped +55+012 (`tri_err\eq\sweep.py`, step
+  2 alone): curvature 0.25 8.16 M triangles, RMSE 0.19, p99 0.60; tol 1
+  2.37 M, 0.33, 0.86; tol 0.5 5.96 M, 0.17, 0.47; tol 0.25 11.89 M,
+  0.11, 0.37. Proposed for the user's configs: 0.5 (not set). Its
+  largest error (11 m at Stevns) is a 40 m cliff inside one DEM sample.
+  996 tests. CHANGES OUTPUT where mesh_error_tol > 0.
 
 ## Coding style
 
