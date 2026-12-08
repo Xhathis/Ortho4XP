@@ -2852,6 +2852,29 @@ day, one branch each from dev db731fb, merged into test 95e1fc0):
   masks 17/17, log identical: +55+012 has no lifecycle tags and its
   frozen caches fit); sims 15/15 on 2ac08c4 (#160 follow-up is GUI only); GUI smoke 11/11 on 95e1fc0.
 
+**#164-#165** (found 2026-12-07 in the phase 4 code review, report
+`G:\Ortho4XP_tests\phase4_review_2026-12-07.md`, R1 and R2; one branch
+each from dev f9b7376, merged into test a7adf50):
+- **#164 XP12 water depth at the barycentre of a walled-in sea
+  triangle**, branch `fix/bathy-barycentre`, commit ae1cc30.
+  `O4_Bathymetry.recut_water_tris` splits a sea triangle with land on all
+  three edges at its barycentre; the new node got the raw triangle type
+  (2) instead of its bit (`1 << 2` = 4), so
+  `compute_depth_ratio_bounds_from_masks` (`& 4`) skipped it and it kept
+  the default 255, the tile's deepest water, next to the shore. One
+  token. 0 barycentres on +55+012 (regression byte-identical); fjord
+  tiles may have some. CHANGES OUTPUT only there. 2 tests.
+- **#165 the airport pickle and the masks were written in place**,
+  branch `fix/atomic-apt-masks`, commit 9717b45. A later run reads both;
+  a cut `.apt` made step 3 build without the ZL18 airport covers (only a
+  WARNING), a cut mask PNG broke step 3. New `FNAMES.write_atomic(path,
+  write)` (temp_path_for + finish_temp_file, the temp file removed on
+  any error); used by `update_airport_boundaries` and both mask saves in
+  `O4_Mask_Utils`. 4 tests.
+- Checks on test a7adf50: 942 passed, pyflakes 0; regression
+  `fix164_165` PASS (DSF byte-identical, masks 17/17, log identical);
+  sims 15/15 on a7adf50.
+
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
 - Cached build ~110 s: step 1 ~44 s (Vector_Utils insert_edge/rtree
