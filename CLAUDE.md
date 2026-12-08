@@ -104,8 +104,8 @@ something.
    <commit> [--label name] [--overlay <src_dir>]` — builds +55+012 (Arc
    ZL17) in the worktree `G:\Ortho4XP_tests\regression\ws` from frozen
    inputs and compares DSF, 17 masks and app log with the baseline
-   `G:\Ortho4XP_baseline\+55+012_Arc_ZL17_test-5a22a0f_frozen\` (since
-   #155; mesh 879,142 triangles, no WARNING; its OSM caches come
+   `G:\Ortho4XP_baseline\+55+012_Arc_ZL17_test-7ae452e_frozen\` (since
+   #166; mesh 879,078 triangles, no WARNING; its OSM caches come
    from Geofabrik extracts, see BASELINE.txt). `--overlay <wt>\src`
    builds a commit with a fix worktree's uncommitted O4_*.py over it
    (give the src folder: with the worktree root it copies nothing and
@@ -245,11 +245,10 @@ something.
   Deferred (the user, 2026-12-07): refresh them with
   `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
   FR stays out of overpass_servers.txt.
-- `dev` = `test` (2026-12-08, 260b613), pushed: issues #1-#167 fixed
-  (975 unit tests; sims 15/15 last run on a7adf50; GUI smoke 11/11 last
-  run 2026-12-07). #166 changes the DSF at airports, so the regression
-  against 5a22a0f_frozen now reports a DSF difference (expected: the
-  fix166j/test166_167 DSF); a new baseline is due.
+- `dev` = `test` (2026-12-08, 7ae452e), pushed: issues #1-#167 fixed
+  (975 unit tests, regression PASS on the new baseline 7ae452e_frozen,
+  made 2026-12-08 for #166; sims 15/15 last run on a7adf50; GUI smoke
+  11/11 last run 2026-12-07).
   After #151/#152 every tile's water and big_roads caches are made
   again from the store at its next step 1; #155 changes every tile's
   mesh at its next step 2. The user viewed +60+006 (15 M, #155) on
@@ -314,7 +313,7 @@ something.
   removed (their junctions to F: were removed as links first), _wl_full,
   32 old regression results, the 4 old baselines, sims folders, all
   1,597 .dsf.bak (161.9 GiB). Kept: the source JPGs on F: (1.14 TB,
-  decide after phase 4), .cfg.bak. Only baseline: 5a22a0f_frozen (#155).
+  decide after phase 4), .cfg.bak. Baselines: 7ae452e_frozen (#166, the default) and 5a22a0f_frozen (#155).
 
 ## Open issues
 
