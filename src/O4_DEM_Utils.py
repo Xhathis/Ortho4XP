@@ -1,5 +1,7 @@
 import os
 import io
+import copy
+import types
 import time
 import requests
 import zipfile
@@ -194,6 +196,16 @@ class DEM:
                         "values are extended there. Use a raster covering",
                         "the whole tile.",
                     )
+        # The spacing of the tile's own data: a 3" HGT is upsampled to 1"
+        # when read, which adds no detail. What a runway fit can resolve
+        # (#166).
+        self.step_deg = (self.x1 - self.x0) / max(self.nxdem - 1, 1)
+        own = (
+            FNAMES.elevation_data(short_source, self.lat, self.lon)
+            if source in available_sources[1::2] else source
+        )
+        if hgt_samples(own) == 1201:
+            self.step_deg = 1 / 1200
         if not local_sources:
             return
         self.subdems = tuple()
@@ -206,6 +218,19 @@ class DEM:
             )
             self.subdems[-1].alt = self.subdems[-1].alt_strict
             self.subdems[-1].alt_vec = self.subdems[-1].alt_vec_strict
+
+    def snapshot(self):
+        """A copy of the elevation as it is now, to read with alt and
+        alt_vec: later changes to alt_dem (the airport smoothing, the ramps)
+        do not reach it."""
+        snap = copy.copy(self)
+        snap.alt_dem = numpy.array(self.alt_dem)
+        # __init__ bound alt and alt_vec to self: a plain copy would still
+        # read self's array
+        for name in ("alt", "alt_vec"):
+            setattr(snap, name,
+                    types.MethodType(getattr(self, name).__func__, snap))
+        return snap
 
     def nodata_to_zero(self):
         if (self.alt_dem == self.nodata).any():
@@ -1199,6 +1224,14 @@ def _report_unfilled_holes(holes, what, margin):
         )
 
 ################################################################################
+def hgt_samples(path):
+    """Samples per side of an HGT file (1201 at 3", 3601 at 1"), from its
+    size; 0 for any other file or none."""
+    if not (path and path.lower().endswith(".hgt") and os.path.isfile(path)):
+        return 0
+    return int(round(sqrt(os.path.getsize(path) / 2)))
+
+
 def upsample(alt_dem):
     # only implemented from 1201 to 3601, might be worth upgrading it some day
     alt_dem_tmp = numpy.zeros((3601, 3601), dtype=numpy.float32)
