@@ -92,7 +92,7 @@ something.
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   984 tests on test with #168). `tests/conftest.py` switches to an empty
+   996 tests on test with #170). `tests/conftest.py` switches to an empty
    temp folder before any O4 module is imported, so tests never touch the
    user's data. Run them before every commit; add a test before changing
    a pure function; new tests should fail on dev where testable.
@@ -104,8 +104,9 @@ something.
    <commit> [--label name] [--overlay <src_dir>]` — builds +55+012 (Arc
    ZL17) in the worktree `G:\Ortho4XP_tests\regression\ws` from frozen
    inputs and compares DSF, 17 masks and app log with the baseline
-   `G:\Ortho4XP_baseline\+55+012_Arc_ZL17_test-7ae452e_frozen\` (since
-   #166; mesh 879,078 triangles, no WARNING; its OSM caches come
+   `G:\Ortho4XP_baseline\+55+012_Arc_ZL17_test-d5a713a_frozen\` (since
+   #169; mesh 1,044,192 triangles, no WARNING; its frozen config has
+   no mesh_error_tol, so the curvature test; its OSM caches come
    from Geofabrik extracts, see BASELINE.txt). `--overlay <wt>\src`
    builds a commit with a fix worktree's uncommitted O4_*.py over it
    (give the src folder: with the worktree root it copies nothing and
@@ -170,6 +171,9 @@ something.
   apt_curv_tol 0.125 (since 2026-12-08: airport weight 2; it was
   0.25 = curvature_tol, weight 1, airport weighting off; set in all
   1,739 tile configs, backup `cfg_backups\2026-12-08_apt_curv_tol`),
+  mesh_error_tol 0.5 (#170, since 2026-12-08; line added after
+  coast_curv_ext in all 1,739 tile configs, backup
+  `cfg_backups\2026-12-08_mesh_error_tol`),
   limit_tris 15 (since 2026-11-27; 40 made X-Plane hang loading 650 MB
   DSFs), max_levelled_segs 300000 (since 2026-11-27), mesh_zl 18,
   min_angle 10, mask_zl 16, road_level 5, airport cover ZL18 for all
@@ -248,10 +252,11 @@ something.
   Deferred (the user, 2026-12-07): refresh them with
   `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
   FR stays out of overpass_servers.txt.
-- `dev` = `test` (2026-12-08, 1e5f8cf + docs), pushed: issues #1-#168
-  fixed (984 unit tests, regression PASS on the baseline 7ae452e_frozen,
-  made 2026-12-08 for #166, and on #168 (`fix168`); sims 15/15 last run on a7adf50; GUI smoke
-  11/11 last run 2026-12-07).
+- `dev` = `test` (2026-12-08, d5a713a + docs), pushed: issues #1-#170
+  fixed (996 unit tests, regression PASS on the new baseline
+  d5a713a_frozen, made 2026-12-08 for #169; sims 15/15 on d5a713a; GUI
+  smoke 11/11 on d5a713a, 2026-12-08). #169 and #170 change every
+  tile's mesh at its next steps 1-2 (metric frame; mesh_error_tol 0.5).
   After #151/#152 every tile's water and big_roads caches are made
   again from the store at its next step 1; #155 changes every tile's
   mesh at its next step 2. The user viewed +60+006 (15 M, #155) on
@@ -316,55 +321,12 @@ something.
   removed (their junctions to F: were removed as links first), _wl_full,
   32 old regression results, the 4 old baselines, sims folders, all
   1,597 .dsf.bak (161.9 GiB). Kept: the source JPGs on F: (1.14 TB,
-  decide after phase 4), .cfg.bak. Baselines: 7ae452e_frozen (#166, the default) and 5a22a0f_frozen (#155).
+  decide after phase 4), .cfg.bak. Baselines: d5a713a_frozen (#169, the default), 7ae452e_frozen (#166)
+  and 5a22a0f_frozen (#155).
 
 ## Open issues
 
-- **#169 Triangle4XP meshed in degrees** (phase 4, smart triangle
-  budget), worktree `G:\Ortho4XP_wt\mesh-metric` (commit 88f436f, on
-  test 3334738). Triangles came out stretched north-south by
-  1/cos(lat) in metres (1.48 measured on +47+011, 2.9 at 70N): angles,
-  Delaunay and the curvature test's edge length (scalx on both axes)
-  all worked in tile-local degrees. `build_mesh` now gives Triangle4XP
-  x times cos(mid lat) (.node, .poly holes/seeds, DEM x extent, weight
-  map via `scale_weight_map`, scalx = lat_to_m) and
-  `post_process_nodes_altitudes` scales back (`unscale_x`: input
-  vertices exact, points on north-south segments snapped); --iterate
-  stays in degrees. Test builds, steps 1-2 (`G:\Ortho4XP_tests\road168`,
-  `budget_where.py`: |mesh - DEM| at 600,000 land points, airports + 300 m
-  left out), same inputs, apt weight 2, 15 M cap: +47+011 RMSE 1.88 ->
-  1.80 m, p95 3.80 -> 3.61, p99 6.76 -> 6.42; +64-052 (Nuuk) 0.91 ->
-  0.78, p95 1.41 -> 1.13, p99 2.64 -> 2.01, BGGH approaches 0.79 -> 0.63.
-  Regression `fix169` FAIL as expected (app log identical; DSF and 5/17
-  masks differ; +55+012 is uncapped and refines more at the same
-  curvature_tol, 0.88 -> 1.04 M mesh triangles; tile_lint clean, slivers
-  321 -> 278, land area identical). 992 tests. CHANGES OUTPUT on every
-  tile: a new regression baseline is needed when it goes to dev.
-  Found while measuring the budget: airport weighting was off
-  (apt_curv_tol = curvature_tol), apt weight 2 on +47+011 gave the LOWI
-  3 km zone +45 % triangles and RMSE 1.74 -> 1.54; the largest errors
-  (10-50 m) are 56-75 deg cliffs at the 1" DEM spacing, not the budget.
-- **#170 split by measured height error** (branch `fix/mesh-error`
-  from fix/mesh-metric, worktree `G:\Ortho4XP_wt\mesh-error`, commit
-  2976bcc, on test 3f9a7a5). New setting `mesh_error_tol` (m, default 0
-  = the curvature test): Triangle4XP's optional last argument; a
-  triangle is split while max |DEM - plane| x weight over the DEM
-  samples inside it is above it, the largest first. Linux/macOS exes
-  (not rebuilt) ignore the argument. Utils\win\Triangle4XP.exe rebuilt
-  (zig cc 0.17.1, #75 flags, pe_stack 256 MB); without the argument
-  identical output on +55+012 at 5 option sets
-  (`G:\Ortho4XP_tests\tri_err\eq\same_output.py`); -O3 and AVX2 builds
-  gave identical meshes and at most 5 % speed, not used (the user: as
-  is). Regression `fix170` (default 0): DSF and masks byte-identical to
-  fix169. Experiment with #169, tol 0.1, 15 M cap: +47+011 RMSE 1.80 ->
-  1.64, p95 3.61 -> 2.93, approaches 1.31 -> 1.14; Nuuk 0.78 -> 0.71,
-  p95 1.13 -> 0.88, approaches 0.63 -> 0.54; step 2 time unchanged;
-  tile_lint --mesh clean. Uncapped +55+012 (`tri_err\eq\sweep.py`, step
-  2 alone): curvature 0.25 8.16 M triangles, RMSE 0.19, p99 0.60; tol 1
-  2.37 M, 0.33, 0.86; tol 0.5 5.96 M, 0.17, 0.47; tol 0.25 11.89 M,
-  0.11, 0.37. Proposed for the user's configs: 0.5 (not set). Its
-  largest error (11 m at Stevns) is a 40 m cliff inside one DEM sample.
-  996 tests. CHANGES OUTPUT where mesh_error_tol > 0.
+None.
 
 ## Coding style
 
