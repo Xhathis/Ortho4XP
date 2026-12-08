@@ -1233,7 +1233,233 @@ def least_square_fit_altitude_along_way(way, steps, dem, weights=False):
 
 
 ################################################################################
-def weighted_alt(node, alt_idx, alt_dico, dem):
+# Smallest radius of a runway's vertical curve, by runway length (ICAO
+# Annex 14: 30,000 m for code 3-4 runways, 7,500 m for code 1-2).
+def runway_min_curve_radius(length_m):
+    return 30000 if length_m >= 1200 else 7500
+
+
+# Largest change of slope along a code 3-4 runway (ICAO Annex 14: 1.5 %).
+# Short strips have none: altiports such as Courchevel (flat, then 18.5 %)
+# break every ICAO slope rule.
+RUNWAY_MAX_SLOPE_CHANGE = 0.015
+
+
+def runway_max_curve_coef(length_m):
+    """Largest |a| of a parabolic runway profile a s**2 + b s + c (s from 0
+    to 1 along it): the curve radius above (z'' = 2a / length**2), and for
+    code 3-4 runways the total change of slope (2a / length)."""
+    a_max = length_m**2 / (2 * runway_min_curve_radius(length_m))
+    if length_m >= 1200:
+        a_max = min(a_max, RUNWAY_MAX_SLOPE_CHANGE * length_m / 2)
+    return a_max
+
+
+# A runway's profile bends only when a curve or a knee leaves less than this
+# share of the straight line's misfit (robust scale of the residuals).
+RUNWAY_CURVE_GAIN = 0.7
+# ... and departs from the line by at least this many times its own robust
+# scale of residuals (the DEM's noise along the runway).
+RUNWAY_SHAPE_MIN_NOISE = 2.0
+# ... and only over enough of the DEM's own samples: the runway at least
+# RUNWAY_SHAPE_MIN_SAMPLES spacings long, each side of a knee's break at least
+# half that (a grade takes two samples, a third to check it).
+RUNWAY_SHAPE_MIN_SAMPLES = 6
+# Samples of a runway profile table (abscissa 0..1, linear in between).
+RUNWAY_PROFILE_SAMPLES = 201
+
+
+def profile_alt(fit, s):
+    """Elevation at abscissa s (0..1) of a fit: numpy.polyval coefficients
+    (taxiways) or a runway profile table (s_table, z_table)."""
+    if isinstance(fit, tuple):
+        return numpy.interp(s, fit[0], fit[1])
+    return numpy.polyval(fit, s)
+
+
+def runway_profile_fit(way, steps, dem, robust_iter=5):
+    """A runway's elevation profile along its centerline, fitted to the DEM
+    (#166): a table (s, z), s from 0 to 1 from the first to the last point
+    of way, for profile_alt.
+
+    The degree-7 fit used before followed the DEM's humps (8.1 m on YSSY's
+    3.9 km runway, 54 m on Madeira's runway over a ravine). A real runway is
+    straight grades joined by vertical curves. Three shapes are fitted:
+    - a line, the default;
+    - a parabola, its curvature capped by runway_max_curve_coef;
+    - a knee: two grades, the break anywhere from 10 to 90 % of the length,
+      rounded by a vertical curve of the smallest radius allowed (Courchevel:
+      flat, then 18.5 %), the change of slope capped as the parabola's.
+    The curve or the knee is used only when it fits the DEM clearly better
+    than the line (RUNWAY_CURVE_GAIN): hangars and terminals at both ends
+    (YSSY 07/25, 10-30 m on the DEM over 300-700 m) would bend it into a bowl.
+
+    DEM samples far from the fit (trees, buildings, a sea pixel at a
+    coastal threshold) get no weight: Tukey biweights, tighter above the fit
+    than below (TUKEY_C_ABOVE), started from a Theil-Sen line, which a fifth
+    of bad samples cannot tilt. Least squares as a start could: the
+    residuals of its tilted line hide the bad samples.
+    """
+    (linestring, s, alts) = _alts_along_way(way, steps, dem)
+    length = max(length_in_meters(way), 1.0)
+    one = numpy.ones(len(s))
+    A_line = numpy.vstack((s, one)).T
+    (line, line_scale) = _robust_fit(A_line, s, alts, robust_iter)
+    sigma = max(line_scale, 0.5)
+    engineered = length >= 1200
+
+    def loss(A, x):
+        # Shapes are compared on one loss. Code 3-4 runways (engineered
+        # within ICAO's slopes): the robust scale of the residuals, which
+        # ignores the samples a fit rejects, so hangars at both ends cannot
+        # buy a bowl (YSSY 07/25). Short strips (altiports): squared
+        # residuals in the line's scale, each capped at TUKEY_C_ABOVE**2, so
+        # a sample the line rejects still costs: the scale alone rates the
+        # line perfect on Courchevel's slope and ignores its flat platform.
+        r = alts - A @ x
+        if engineered:
+            return 1.4826 * float(numpy.median(numpy.abs(r)))
+        r /= sigma
+        return float(numpy.mean(numpy.minimum(r * r, TUKEY_C_ABOVE**2)))
+    t = numpy.linspace(0, 1, RUNWAY_PROFILE_SAMPLES)
+    z_line = line[0] * t + line[1]
+    # Interpolated between the DEM's own samples, the fit's samples are not
+    # independent: a 400 m strip on 3" data (TNCS, 4.4 spacings) took a
+    # sea cliff blurred over its first third for a knee.
+    min_side = RUNWAY_SHAPE_MIN_SAMPLES / 2 * _dem_spacing_m(dem) / length
+    if min_side > 0.5:
+        return (linestring, (t, z_line))
+    best = (loss(A_line, line) * RUNWAY_CURVE_GAIN, None)
+    # Parabola: columns s**2, s, 1; |a| capped
+    A = numpy.vstack((s**2, s, one)).T
+    (curve, _) = _robust_fit(A, s, alts, robust_iter,
+                             (0, runway_max_curve_coef(length)))
+    if loss(A, curve) < best[0]:
+        best = (loss(A, curve), ("curve", curve))
+    # Knee: z = c + g s + dg max(s - b, 0), dg in units of the whole length
+    max_dg = RUNWAY_MAX_SLOPE_CHANGE * length if engineered else None
+    for b in numpy.arange(0.1, 0.9001, 0.025):
+        if min(b, 1 - b) < min_side:
+            continue
+        A = numpy.vstack((s, one, numpy.maximum(s - b, 0))).T
+        (knee, _) = _robust_fit(
+            A, s, alts, robust_iter, None if max_dg is None else (2, max_dg))
+        if loss(A, knee) < best[0]:
+            best = (loss(A, knee), ("knee", knee, b))
+    if best[1] is None:
+        return (linestring, (t, z_line))
+    if best[1][0] == "curve":
+        z = numpy.polyval(best[1][1], t)
+    else:
+        (_, (g, c, dg), b) = best[1]
+        z = _rounded_knee(t, g, c, dg, b, length)
+    # And it must stand out of the DEM's noise, measured on what the shape
+    # leaves unexplained (the line's own misfit holds the shape too: a 4 m
+    # crest looked like noise). Departure / noise: Courchevel 10, Vaernes
+    # 8.5, Samedan 2.5; YSSY 07/25 1.6, where a knee rose with the hangars
+    # over the last 700 m (noise 4 m). On the DEM as read: the airport
+    # smoothing hides that noise (see smooth_raster_over_airports).
+    noise = 1.4826 * float(numpy.median(numpy.abs(alts - numpy.interp(s, t, z))))
+    if (numpy.max(numpy.abs(z - z_line))
+            < RUNWAY_SHAPE_MIN_NOISE * max(noise, 0.5)):
+        return (linestring, (t, z_line))
+    return (linestring, (t, z))
+
+
+def _dem_spacing_m(dem):
+    # The DEM's own sample spacing in metres (step_deg, see DEM.load_data),
+    # north-south: the larger one. 0 when unknown.
+    step = getattr(dem, "step_deg", None)
+    return step * GEO.lat_to_m if step else 0.0
+
+
+def _rounded_knee(t, g, c, dg, b, length):
+    # Two grades meeting at b, rounded by the parabola of radius
+    # runway_min_curve_radius tangent to both, at most 30 % of the length
+    # long (a curve of length T changes the slope by T / radius).
+    z = c + g * t + dg * numpy.maximum(t - b, 0)
+    half = min(runway_min_curve_radius(length) * abs(dg) / length,
+               0.3, 2 * b, 2 * (1 - b)) / 2
+    if half <= 0:
+        return z
+    near = numpy.abs(t - b) < half
+    # The rounding lies on the inner side of the corner, the most at b
+    z[near] += dg * (t[near] - b + half) ** 2 / (4 * half)         - dg * numpy.maximum(t[near] - b, 0)
+    return z
+
+
+# Tukey cut-offs in robust scales of the residuals: 4.685 is the usual
+# (95 % efficiency on normal noise), tighter above the fit.
+TUKEY_C_BELOW = 4.685
+TUKEY_C_ABOVE = 3.0
+
+
+def _robust_fit(A, s, z, robust_iter, clamp=None):
+    # Tukey-weighted least squares z ~ A x (clamp: (column, max |x|)), and
+    # the robust scale (1.4826 MAD) of its residuals. Started from the
+    # Theil-Sen line in s.
+    res = z - numpy.polyval(_theil_sen_line(s, z), s)
+    x = None
+    for _ in range(robust_iter):
+        # 0.5 m floor: a DEM's own noise, and no division by 0 on a flat one
+        scale = max(1.4826 * numpy.median(numpy.abs(res)), 0.5)
+        # Asymmetric: surface models (SRTM, Copernicus) err upwards, on
+        # buildings and trees, never below the ground a runway is built on
+        c = numpy.where(res > 0, TUKEY_C_ABOVE, TUKEY_C_BELOW) * scale
+        w = numpy.clip(1 - (res / c) ** 2, 0, None) ** 2
+        if numpy.count_nonzero(w) < A.shape[1] + 1:
+            break
+        x = _clamped_lstsq(A, z, w, clamp)
+        res = z - A @ x
+    if x is None:
+        x = _clamped_lstsq(A, z, numpy.ones(len(z)), clamp)
+        res = z - A @ x
+    return (x, 1.4826 * float(numpy.median(numpy.abs(res))))
+def _theil_sen_line(s, z, max_pts=200):
+    # Median of the pairwise slopes (on at most max_pts samples: 20,000
+    # pairs), as polyval coefficients (degree 1).
+    idx = numpy.linspace(0, len(s) - 1, min(len(s), max_pts)).astype(int)
+    (s, z) = (s[idx], z[idx])
+    (i, j) = numpy.triu_indices(len(s), 1)
+    slope = numpy.median((z[j] - z[i]) / (s[j] - s[i]))
+    return numpy.array([slope, numpy.median(z - slope * s)])
+
+
+def _clamped_lstsq(A, z, w, clamp=None):
+    # Weighted least squares z ~ A x with |x[k]| <= bound for clamp = (k,
+    # bound). The objective is a convex quadratic, so when the free fit
+    # breaks the bound the optimum has x[k] on it, and the other unknowns
+    # are the fit of z - x[k] A[:, k].
+    sw = numpy.sqrt(w)
+    Aw = A * sw[:, None]
+    x = numpy.linalg.lstsq(Aw, z * sw, rcond=None)[0]
+    if clamp is None or abs(x[clamp[0]]) <= clamp[1]:
+        return x
+    (k, bound) = clamp
+    xk = numpy.sign(x[k]) * bound
+    rest = [i for i in range(A.shape[1]) if i != k]
+    x[rest] = numpy.linalg.lstsq(Aw[:, rest], (z - xk * A[:, k]) * sw,
+                                 rcond=None)[0]
+    x[k] = xk
+    return x
+
+
+def _alts_along_way(way, steps, dem):
+    linestring = affinity.affine_transform(
+        geometry.LineString(way), [scalx, 0, 0, 1, 0, 0]
+    )
+    s = numpy.arange(steps + 1) / steps
+    pts = numpy.array(
+        [linestring.interpolate(x, normalized=True).coords[0] for x in s]
+    ) * numpy.array([1 / scalx, 1])
+    return (linestring, s, numpy.asarray(dem.alt_vec(pts), dtype=float))
+
+
+################################################################################
+def weighted_alt(node, alt_idx, alt_dico, dem, only=None):
+    """only: the alt_dico ids allowed to weigh in (None: all). Runway nodes
+    take their runways' profiles only: a taxiway fit has the same weight at
+    a crossing and bent the runway's edge there (#166)."""
     eps1 = 0.003
     eps2 = 0.0003
     alti = 0
@@ -1241,11 +1467,13 @@ def weighted_alt(node, alt_idx, alt_dico, dem):
     (x, y) = (node[0] * scalx, node[1])
     pt = geometry.Point((x, y))
     for idx in alt_idx.intersection((x - eps1, y - eps1, x + eps1, y + eps1)):
+        if only is not None and idx not in only:
+            continue
         (linestring, leastsquarefit, width) = alt_dico[idx]
         dist = pt.distance(linestring) * GEO.lat_to_m
         weight = numpy.exp(-dist / (2 * width))
         alti += (
-            numpy.polyval(
+            profile_alt(
                 leastsquarefit, linestring.project(pt, normalized=True)
             )
             * weight

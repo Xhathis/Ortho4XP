@@ -955,6 +955,14 @@ def build_airport_array(tile, dico_airports):
 
 ################################################################################
 def smooth_raster_over_airports(tile, dico_airports, preserve_boundary=True):
+    """Smooths tile.dem over the airports; returns the DEM as it was before,
+    for the runway fits (tile.dem itself when nothing is smoothed).
+
+    Runways are fitted to the data as read (#166): the smoothing (8 px, some
+    240 m at 1") turns a building's spike, which the robust fit rejects,
+    into a broad bump that it cannot reject and that looks like terrain to
+    its noise test. YSSY 07/25 got a 9 m V from the terminals that way.
+    """
     max_pix = tile.apt_smoothing_pix
     for airport in dico_airports:
         if "smoothing_pix" in dico_airports[airport]:
@@ -966,7 +974,8 @@ def smooth_raster_over_airports(tile, dico_airports, preserve_boundary=True):
                 pass
     if not max_pix:
         tile.dem.write_to_file(FNAMES.alt_file(tile))
-        return
+        return tile.dem
+    unsmoothed = tile.dem.snapshot() if dico_airports else tile.dem
     if preserve_boundary:
         up = numpy.array(tile.dem.alt_dem[:max_pix])
         down = numpy.array(tile.dem.alt_dem[-max_pix:])
@@ -1068,15 +1077,101 @@ def smooth_raster_over_airports(tile, dico_airports, preserve_boundary=True):
                 + (pix - i) / pix * right[:, -i - 1]
             )
     tile.dem.write_to_file(FNAMES.alt_file(tile))
-    return
+    return unsmoothed
+
+################################################################################
+# Width of the ramp from a runway's profile back to the elevation data
+# around it (#166), as the flatten ramp of O4_XP_Airports.
+RUNWAY_RAMP_M = 100.0
+# No ramp at the tile edge (as VECT.weighted_alt): the neighbour tile's
+# edge has the data, unramped.
+RUNWAY_RAMP_EDGE = 0.0003
+
+
+def ramp_dem_to_runways(dem, profiles, width_m=RUNWAY_RAMP_M):
+    """Blend the elevation samples around runways to their profiles: the
+    profile inside each runway, back to the data within width_m of its sides
+    and ends (smoothstep). profiles: (start, end, width_m, polyfit) in tile
+    coordinates, polyfit a VECT.runway_profile_fit profile (abscissa 0..1
+    from start to end). Where ramps overlap (crossing runways), their
+    heights are averaged by weight. dem.alt_dem is changed in place; returns
+    the samples changed.
+
+    Without it the runway's edges carried the steps: the profile no longer
+    follows the data's humps, and the terrain around still did (YSSY 16R:
+    3.7 m down within 20 m at the threshold)."""
+    if not profiles:
+        return 0
+    alt = dem.alt_dem
+    (ny, nx) = alt.shape
+    xstep = (dem.x1 - dem.x0) / (nx - 1)
+    ystep = (dem.y1 - dem.y0) / (ny - 1)
+    mx = VECT.scalx * GEO.lat_to_m
+    my = GEO.lat_to_m
+    windows = []
+    for (start, end, width, polyfit) in profiles:
+        reach = width / 2 + width_m
+        (xs, ys) = zip(start, end)
+        c0 = max(floor((min(xs) - reach / mx - dem.x0) / xstep), 0)
+        c1 = min(ceil((max(xs) + reach / mx - dem.x0) / xstep), nx - 1)
+        r0 = max(floor((dem.y1 - max(ys) - reach / my) / ystep), 0)
+        r1 = min(ceil((dem.y1 - min(ys) + reach / my) / ystep), ny - 1)
+        if c0 <= c1 and r0 <= r1:
+            windows.append((r0, r1, c0, c1, start, end, width, polyfit))
+    if not windows:
+        return 0
+    r0 = min(w[0] for w in windows)
+    r1 = max(w[1] for w in windows)
+    c0 = min(w[2] for w in windows)
+    c1 = max(w[3] for w in windows)
+    (X, Y) = numpy.meshgrid(dem.x0 + numpy.arange(c0, c1 + 1) * xstep,
+                            dem.y1 - numpy.arange(r0, r1 + 1) * ystep)
+    num = numpy.zeros(X.shape)
+    den = numpy.zeros(X.shape)
+    top = numpy.zeros(X.shape)
+    for (_, _, _, _, start, end, width, polyfit) in windows:
+        p0 = numpy.array([start[0] * mx, start[1] * my])
+        along = numpy.array([end[0] * mx, end[1] * my]) - p0
+        length = float(numpy.hypot(*along))
+        if length < 1:
+            continue
+        along /= length
+        (dx, dy) = (X * mx - p0[0], Y * my - p0[1])
+        t = dx * along[0] + dy * along[1]
+        side = numpy.abs(dx * along[1] - dy * along[0])
+        dist = numpy.hypot(numpy.maximum(side - width / 2, 0),
+                           numpy.maximum(numpy.maximum(-t, t - length), 0))
+        u = numpy.clip(1 - dist / width_m, 0, 1)
+        w = u * u * (3 - 2 * u)
+        z = VECT.profile_alt(polyfit, numpy.clip(t / length, 0, 1))
+        num += w * z
+        den += w
+        top = numpy.maximum(top, w)
+    edge = numpy.clip(numpy.minimum(numpy.minimum(X, 1 - X),
+                                    numpy.minimum(Y, 1 - Y))
+                      / RUNWAY_RAMP_EDGE, 0, 1)
+    top *= edge
+    near = top > 0
+    window = alt[r0:r1 + 1, c0:c1 + 1]  # a view: written in place
+    target = num[near] / den[near]
+    window[near] = top[near] * target + (1 - top[near]) * window[near]
+    return int(near.sum())
+
 
 ################################################################################
 def encode_runways_taxiways_and_aprons(
-    tile, airport_layer, dico_airports, vector_map, patches_list
+    tile, airport_layer, dico_airports, vector_map, patches_list, fit_dem=None
 ):
+    # fit_dem: the DEM the runway profiles are fitted to, unsmoothed (see
+    # smooth_raster_over_airports); tile.dem when not given
+    if fit_dem is None:
+        fit_dem = tile.dem
     seeds = {"RUNWAY": [], "TAXIWAY": [], "APRON": []}
     total_rwy = 0
     total_taxi = 0
+    profiles = []
+    n_profiles = 0
+    ramped = 0
     for airport in dico_airports:
         if airport in patches_list:
             continue
@@ -1098,14 +1193,20 @@ def encode_runways_taxiways_and_aprons(
             center_way = numpy.vstack((runway_start, runway_end))
             runway_length = VECT.length_in_meters(center_way)
             steps = int(max(runway_chunks, runway_length // 7))
-            (linestring, polyfit) = VECT.least_square_fit_altitude_along_way(
-                center_way, steps, tile.dem, weights=True
+            # Straight or one gentle vertical curve, not the DEM's humps
+            # (#166).
+            (linestring, polyfit) = VECT.runway_profile_fit(
+                center_way, steps, fit_dem
             )
-            # (linestring,polyfit)=VECT.spline_fit_altitude_along_way(
-            # center_way,steps,tile.dem)#,weights=True)
             alt_idx.insert(id, linestring.bounds)
             alt_dico[id] = (linestring, polyfit, runway_width)
+            profiles.append((runway_start, runway_end, runway_width, polyfit))
             id += 1
+        runway_ids = set(range(id))
+        # The terrain around meets the runway; before the taxiway fits, so
+        # they meet it too (#166)
+        ramped += ramp_dem_to_runways(tile.dem, profiles[n_profiles:])
+        n_profiles = len(profiles)
         for wayid in apt["taxiway"][1]:
             taxiway = numpy.array(
                 [
@@ -1183,7 +1284,8 @@ def encode_runways_taxiways_and_aprons(
                 )
                 alti_way = numpy.array(
                     [
-                        VECT.weighted_alt(node, alt_idx, alt_dico, tile.dem)
+                        VECT.weighted_alt(node, alt_idx, alt_dico, tile.dem,
+                                          only=runway_ids)
                         for node in outline
                     ]
                 ).reshape((len(outline), 1))
@@ -1202,7 +1304,8 @@ def encode_runways_taxiways_and_aprons(
                     )
                     alti_trav = numpy.array(
                         [
-                            VECT.weighted_alt(node, alt_idx, alt_dico, tile.dem)
+                            VECT.weighted_alt(node, alt_idx, alt_dico, tile.dem,
+                                              only=runway_ids)
                             for node in trav
                         ]
                     ).reshape((len(trav), 1))
@@ -1328,6 +1431,15 @@ def encode_runways_taxiways_and_aprons(
         total_taxi,
         "piece" + plural_taxi + " of taxiway.",
     )
+    if ramped:
+        # Step 2 meshes from the .alt file written before the runways were
+        # fitted (smooth_raster_over_airports): write it again, ramped.
+        alt_file = FNAMES.alt_file(tile)
+        tmp = FNAMES.temp_path_for(alt_file)
+        tile.dem.write_to_file(tmp)
+        FNAMES.finish_temp_file(tmp, alt_file)
+        UI.vprint(1, f"   Elevation data ramped to the runway profiles at "
+                  f"{ramped} samples.")
     return ops.unary_union(
         [dico_airports[airport]["runway"][0] for airport in dico_airports]
         + [dico_airports[airport]["taxiway"][0] for airport in dico_airports]

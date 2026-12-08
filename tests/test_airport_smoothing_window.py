@@ -20,6 +20,9 @@ class _Dem:
     def write_to_file(self, path):
         pass
 
+    def snapshot(self):
+        return self
+
 
 class _Tile:
     def __init__(self, n):

@@ -361,7 +361,7 @@ def include_airports(vector_map, tile):
     if ramped:
         UI.vprint(1, f"   Elevation data ramped to {ramped} samples around "
                   "the airports X-Plane flattens.")
-    APT.smooth_raster_over_airports(tile, dico_airports)
+    fit_dem = APT.smooth_raster_over_airports(tile, dico_airports)
     (patches_area, patches_list) = include_patches(vector_map, tile)
     # The airports this mesh has flat at X-Plane's areas (a user patch wins
     # over X-Plane's area): their override without X-Plane's flatten (#123).
@@ -372,7 +372,8 @@ def include_airports(vector_map, tile):
         vector_map, tile, xp_areas, dico_airports, patches_area, patches_list
     )
     runway_taxiway_apron_area = APT.encode_runways_taxiways_and_aprons(
-        tile, airport_layer, dico_airports, vector_map, patches_list
+        tile, airport_layer, dico_airports, vector_map, patches_list,
+        fit_dem=fit_dem,
     )
     treated_area = ops.unary_union([patches_area, runway_taxiway_apron_area])
     APT.encode_hangars(tile, dico_airports, vector_map, patches_list)
