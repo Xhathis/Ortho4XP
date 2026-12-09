@@ -14,15 +14,25 @@ as a straight-edged patch, kilometres out on open water.
 So the photo's colour under the water is faded into the map's colour
 within FADE_M of the shore: near the shore the photo's shallows stay, and
 farther out both kinds of triangles have the same colour.
+
+The fade is measured on step 2.5's masks around the texture, not on the
+texture's own mask alone (#174): a texture ends where its tile of the
+grid ends, so a shore just beyond its edge was not seen. Two textures
+then had different colours along their common edge, and a texture with
+no mask of its own (plain water) met its neighbour's photo shallows in a
+straight line. Such a texture now gets an all-water mask too, so the
+fade goes on across it.
 """
 import math
 import os
 import threading
+from collections import OrderedDict
 
 import numpy
 import skfmm
 from PIL import Image
 
+import O4_File_Names as FNAMES
 import O4_Geo_Utils as GEO
 import O4_Overlay_Utils as OVL
 import O4_UI_Utils as UI
@@ -40,7 +50,18 @@ GRID = 512
 MAP_PX_PER_DEG = 512
 WATER_REL = os.path.join("Resources", "bitmaps", "world", "water")
 
+# Samples a side of a step 2.5 mask (4096 px) for the fade; 8 px each,
+# as fade_weights' sampling of a texture's mask (~10 m at ZL16, 58 N).
+BLOCK = 512
+# A texture with no mask of its own gets one where the fade is below this
+# somewhere in it: the photo's colour still shows there.
+FADE_SEEN = 0.98
+# Decimated masks kept: a texture's fade reads its mask and its 8
+# neighbours, and textures come roughly in grid order.
+_BLOCK_CACHE_SIZE = 32
+
 _lock = threading.Lock()
+_blocks = OrderedDict()
 _maps = {}
 _noted = set()
 
@@ -148,12 +169,130 @@ def fade_weights(mask, metres_per_px, n):
                          Image.Resampling.BILINEAR), dtype=numpy.float32)
 
 
+def _block(path):
+    """The step 2.5 mask at path as BLOCK x BLOCK uint8 (box averaged),
+    cached by path, mtime and size; None if there is none."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (path, st.st_mtime_ns, st.st_size)
+    with _lock:
+        if key in _blocks:
+            _blocks.move_to_end(key)
+            return _blocks[key]
+    try:
+        with Image.open(path) as im:
+            arr = numpy.asarray(im.convert("L").resize(
+                (BLOCK, BLOCK), Image.Resampling.BOX), dtype=numpy.uint8)
+    except OSError:
+        return None
+    with _lock:
+        _blocks[key] = arr
+        while len(_blocks) > _BLOCK_CACHE_SIZE:
+            _blocks.popitem(last=False)
+    return arr
+
+
+def _mosaic(tile, m_til_x, m_til_y):
+    """The masks of block (m_til_x, m_til_y) at mask_zl and of its 8
+    neighbours as one (3 BLOCK)^2 array; None if none of them exists.
+
+    Step 2.5 writes a mask only where a shore is near: a block without
+    one is all water or all land. The centre is then water (a texture
+    with land and no shore near gets no sea triangles to ask for it); a
+    neighbour is what the centre's facing edge or corner is, so a coast
+    along a block's edge goes on into the next block."""
+    folder = FNAMES.mask_dir(tile.lat, tile.lon)
+    blocks = {}
+    for j in (-1, 0, 1):
+        for i in (-1, 0, 1):
+            blocks[(i, j)] = _block(os.path.join(folder, FNAMES.legacy_mask(
+                m_til_x + 16 * i, m_til_y + 16 * j)))
+    if all(b is None for b in blocks.values()):
+        return None
+    centre = blocks[(0, 0)]
+    if centre is None:
+        centre = numpy.zeros((BLOCK, BLOCK), numpy.uint8)
+    out = numpy.empty((3 * BLOCK, 3 * BLOCK), numpy.uint8)
+    for ((i, j), b) in blocks.items():
+        if (i, j) == (0, 0):
+            b = centre
+        elif b is None:
+            # the centre's edge or corner facing this block
+            rows = {-1: slice(0, 1), 0: slice(None), 1: slice(-1, None)}[j]
+            cols = {-1: slice(0, 1), 0: slice(None), 1: slice(-1, None)}[i]
+            land = centre[rows, cols].mean() >= SHORE_MASK
+            b = numpy.full((BLOCK, BLOCK), 255 if land else 0, numpy.uint8)
+        out[(j + 1) * BLOCK:(j + 2) * BLOCK,
+            (i + 1) * BLOCK:(i + 2) * BLOCK] = b
+    return out
+
+
+def shore_fade(tile, til_x, til_y, zoomlevel, n=GRID):
+    """n x n fade weights (as fade_weights) of the texture whose top left
+    tile is (til_x, til_y), measured on step 2.5's masks around it, so a
+    shore beyond its edge counts (#174). None if the texture is below
+    mask_zl or there are no masks there (the caller then uses the
+    texture's own mask)."""
+    mask_zl = getattr(tile, "mask_zl", None)
+    if mask_zl is None or zoomlevel < mask_zl:
+        return None
+    factor = 2 ** (zoomlevel - mask_zl)
+    m_til_x = (int(til_x / factor) // 16) * 16
+    m_til_y = (int(til_y / factor) // 16) * 16
+    mosaic = _mosaic(tile, m_til_x, m_til_y)
+    if mosaic is None:
+        return None
+    side = max(1, BLOCK // factor)
+    x0 = BLOCK + int((til_x - factor * m_til_x) / 16) * side
+    y0 = BLOCK + int((til_y - factor * m_til_y) / 16) * side
+    lat_c = GEO.gtile_to_wgs84(til_x + 8, til_y + 8, zoomlevel)[0]
+    dx = GEO.webmercator_pixel_size(lat_c, mask_zl) * 4096 / BLOCK
+    margin = min(BLOCK, int(math.ceil(FADE_M / dx)) + 2)
+    sub = mosaic[y0 - margin:y0 + side + margin,
+                 x0 - margin:x0 + side + margin]
+    shore = sub >= SHORE_MASK
+    if shore.all():
+        w = numpy.zeros(sub.shape, numpy.float32)
+    elif not shore.any():
+        w = numpy.ones(sub.shape, numpy.float32)
+    else:
+        dist = skfmm.distance(numpy.where(shore, -1.0, 1.0), dx=dx)
+        t = numpy.clip(numpy.asarray(dist, dtype=numpy.float32) / FADE_M,
+                       0, 1)
+        w = t * t * (3 - 2 * t)
+    w = numpy.ascontiguousarray(w[margin:margin + side, margin:margin + side])
+    return numpy.asarray(Image.fromarray(w).resize(
+        (n, n), Image.Resampling.BILINEAR), dtype=numpy.float32)
+
+
+def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
+    """For a texture with sea triangles and no mask of its own: an
+    all-water mask (L, as MASK.needs_mask's) if the photo's water near a
+    shore beyond its edge still shows in its neighbours, so its sea
+    triangles take the photo's colour faded as theirs, not plain water
+    meeting it in a straight line (#174); else None. Only with XP12
+    water in the DDS and X-Plane's water maps found."""
+    if (getattr(tile, "water_tech", None) != "XP12"
+            or not getattr(tile, "imprint_masks_to_dds", False)):
+        return None
+    if water_map(tile.lat, tile.lon) is None:
+        return None
+    w = shore_fade(tile, til_x, til_y, zoomlevel, GRID)
+    if w is None or not ((w > 0) & (w < FADE_SEEN)).any():
+        return None
+    size = max(1, 4096 // 2 ** (zoomlevel - tile.mask_zl))
+    return Image.new("L", (size, size), 0)
+
+
 def blend_water_colour(image, mask, tile_lat, tile_lon, til_x, til_y,
-                       zoomlevel, srcs=None):
+                       zoomlevel, srcs=None, fade=None):
     """image (RGB, square) with its colour under the water faded into
     X-Plane's own water colour away from the shore (#173). mask: the
-    texture's alpha mask (L, any size, 255 land, 0 water). Returns image
-    unchanged if X-Plane's maps are not found."""
+    texture's alpha mask (L, any size, 255 land, 0 water). fade: the
+    weights from shore_fade, if any (#174); else they come from mask.
+    Returns image unchanged if X-Plane's maps are not found."""
     wmap = water_map(tile_lat, tile_lon, srcs)
     if wmap is None:
         return image
@@ -163,7 +302,10 @@ def blend_water_colour(image, mask, tile_lat, tile_lon, til_x, til_y,
     metres_per_px = (GEO.webmercator_pixel_size(lat_c, zoomlevel)
                      * size / mask_arr.shape[0])
     n = min(GRID, size)
-    w = fade_weights(mask_arr, metres_per_px, n)
+    if fade is not None and fade.shape == (n, n):
+        w = fade
+    else:
+        w = fade_weights(mask_arr, metres_per_px, n)
     if not w.any():
         return image
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
