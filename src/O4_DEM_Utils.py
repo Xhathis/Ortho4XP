@@ -19,6 +19,7 @@ except ImportError:
 from PIL import Image
 import O4_UI_Utils as UI
 import O4_File_Names as FNAMES
+import O4_ArcticDEM as ARCTIC
 
 available_sources = (
     "View",
@@ -31,6 +32,8 @@ available_sources = (
     'NED 1/3" (from USGS) - USA',
     "ALOS",
     "ALOS 3W30 (from OpenTopography) - NOW REQUIRES MANUAL DOWNLOAD",
+    "ArcticDEM",
+    "ArcticDEM 10 m (PGC) - north of 60 N, Viewfinderpanoramas elsewhere",
 )
 
 global_sources = ("View", "SRTM", "ALOS")
@@ -97,6 +100,8 @@ class DEM:
             source, local_sources = source.split(";")[0], source.split(";")[1:]
         else:
             local_sources = None
+        if source == available_sources[available_sources.index("ArcticDEM") + 1]:
+            source = self.arcticdem_or_view(info_only)
         if source in available_sources[1::2]:
             short_source = available_sources[
                 available_sources.index(source) - 1
@@ -218,6 +223,27 @@ class DEM:
             )
             self.subdems[-1].alt = self.subdems[-1].alt_strict
             self.subdems[-1].alt_vec = self.subdems[-1].alt_vec_strict
+
+    def arcticdem_or_view(self, info_only):
+        """The source to read for ArcticDEM (#172): its tile file, made
+        now if needed (the Viewfinder HGT fills its gaps), or Viewfinder
+        where ArcticDEM has no data."""
+        view = available_sources[1]
+        hgt = FNAMES.elevation_data("View", self.lat, self.lon)
+        if not info_only and not os.path.isfile(hgt):
+            ensure_elevation("View", self.lat, self.lon)
+        state = ARCTIC.ensure(self.lat, self.lon, hgt, info_only)
+        if state == ARCTIC.OK:
+            return ARCTIC.tile_file(self.lat, self.lon)
+        if state == ARCTIC.NO_COVERAGE:
+            if not info_only:
+                UI.vprint(1, "    ArcticDEM has no data for tile",
+                          FNAMES.short_latlon(self.lat, self.lon) + ":",
+                          "Viewfinderpanoramas used.")
+            return view
+        if info_only:
+            return view
+        raise DEMError("ArcticDEM could not be read for this tile")
 
     def snapshot(self):
         """A copy of the elevation as it is now, to read with alt and

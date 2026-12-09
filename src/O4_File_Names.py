@@ -414,6 +414,8 @@ def elevation_data(source, lat, lon):
         return base_file_name(lat, lon) + "_NED13.tif"
     elif source == "NED1":
         return base_file_name(lat, lon) + "_NED1.tif"
+    elif source == "ArcticDEM":
+        return base_file_name(lat, lon) + "_ArcticDEM.tif"
 ##############################################################################
 
 ##############################################################################
