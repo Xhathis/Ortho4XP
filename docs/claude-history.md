@@ -3081,12 +3081,26 @@ fix/enlarged-imagery before its edge rule. Report
   tools\colour_pack.py`, pack `colour\pack\zOrtho4XP_+58-066`, lab174
   DSF): per-zoom correction grids against GO2 ZL12. ZL18 airport cover
   vs the ZL16 around it is unchanged from c3 (step median 4.3, max
-  20.6): the step is fine-scale, so it needs a blend of ZL18 into the
-  ZL16 photo along the cover's edge, not a coarser correction. Soft
+  20.6): the step is fine-scale, not colour. Checked the same night
+  (`tools\z18vs16.py`, ZL18 boxed to ZL16 against the ZL16 texture
+  under it, 32 px blocks ~37 m, opaque pixels): median 0.8, p90 1.3,
+  max 3.6 at both +58-066 and +61-046, so GO2's ZL18 has the ZL16
+  colours; the edge step is sharpness, and a colour blend of the
+  cover's edge would not help (idea dropped). Soft
   brown/grey changes inside the ortho are probably GO2 scene-date
   borders, which the ZL12 reference has too. The green areas in the
   user's CYLU screenshots were neighbour tiles whose c3 packs had been
   deleted (dangling shortcuts: X-Plane's default land).
+- Checks of test 35eadc7 (2026-12-09 night): sims 15/15
+  (`sims_35eadc7.log`), GUI smoke 11/11 with the _test src (the 3 user
+  files hash-identical). Lab build of +61-046 (BGBW) in lab174 (621 s,
+  9 ZL18 JPGs downloaded, NOTEs: limit_tris budget, 3 textures with BI
+  pieces; lint ok: hub_max 21, pool_max 48,907). Masked|masked water
+  borders with a jump > 15: 4.1% there vs 40.5% in the user's
+  production tile (built 12-02, before #173). #175 checks there: see
+  the open issue in CLAUDE.md (`tools\d175b.py`, `d175crop.py`,
+  `seaalpha.py`, `seam174b.py` (border jumps); overlays in
+  `G:\Ortho4XP_tests\bgbw175\d175b`).
 - Alps DEM sample (2026-12-09): the 33 Alpine HGTs are 0.5" sonny lidar
   files, 2.2 m from Bavarian DGM1; Copernicus GLO-30 is 21 m off there.
   Dropped.

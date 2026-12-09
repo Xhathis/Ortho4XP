@@ -272,9 +272,12 @@ something.
 - `test` 9f02495 (2026-12-09) = dev + #174 (the shore fade continues
   across texture borders, from a 3x3 mosaic of the step 2.5 mask
   blocks): 1038 tests, regression PASS (byte-identical); test build
-  of +58-066 (CYLU) in `G:\Ortho4XP_tests\lab174`. Not on dev yet
-  (needs sims, GUI smoke and the user's OK). #174 acts only when
-  steps 2.5 and 3 run together (the masks are deleted after step 3).
+  of +58-066 (CYLU) in `G:\Ortho4XP_tests\lab174`. On 35eadc7 (+
+  docs): sims 15/15, GUI smoke 11/11 (2026-12-09 night). Not on dev
+  yet (needs the user's OK). #174 acts only when steps 2.5 and 3 run
+  together (the masks are deleted after step 3). lab174 (detached
+  35eadc7, its own cfg copy with cleaning_level 1) also holds a build
+  of +61-046 (BGBW, masks and mesh kept, lint ok) for #175.
 - Before (2026-12-08, d5a713a + docs): issues #1-#170
   fixed (996 unit tests, regression PASS on the new baseline
   d5a713a_frozen, made 2026-12-08 for #169; sims 15/15 on d5a713a; GUI
@@ -354,9 +357,13 @@ something.
   no glint or waves. Diagnostic pack d175 (+61-046): the opaque band over
   sea triangles is thin and the land triangles within 60 m of the coast
   follow the photo's shore, so probably the same texture-border fade
-  step as #174, not OSM vs photo coastline. Waiting for the user to
-  report the d175 colour (yellow, magenta or none) at a dark patch;
-  recheck after a build with #174.
+  step as #174, not OSM vs photo coastline. Ruled out 2026-12-09
+  (lab174 build with #174): DEM masks (masks_use_DEM_too is False),
+  stale opaque _sea DDS (all 64/66 DXT5 with transparent sea). The
+  shore band (alpha >= 200 for ~20-30 m, fade over ~90 m) is the
+  normal sand mask. Needs the user's look at the lab174 +61-046 pack
+  or the d175 colour (yellow, magenta or none) at a dark patch, with
+  its position.
 
 ## Coding style
 
