@@ -134,6 +134,14 @@ something.
    `sim_dem_failure.py`, `sim_geofabrik_step1.py <commit> 28 -18 --overlay
    <src> --geofabrik-dir <scratch>` (never the user's Geofabrik folder),
    `osm_ab.py` (above), `refresh_pre117_imagery.py` (below),
+   `refresh_xp_water.py <list|tiles> [--apply] [--workers N]` (cwd
+   G:\Ortho4XP; #173 for built tiles: converts the WATER_COLOR_MASK
+   textures again from the cached JPG with the DDS alpha as mask;
+   state in `xp_water_refresh\done.txt`; tested on +61-046, output
+   identical to the pack the user viewed; dry run 2026-12-09: 80,831
+   textures in 1,280 tiles, ~1.8 TB rewritten, ~1.4 s each on 2
+   workers; 2,029 without a cached JPG, DFA among them, left as
+   they are; --apply only with the user's OK),
    `sim_custom_dem_gap.py`, `sim_batch_cleaning.py`, `check_overpass_slot.py`,
    `check_step3_provider.py`, `probe_mesh.py`, `pe_stack.py`,
    `fetch_osm_api.py`, `fix_dem_folders.py`, `verify_copy.py`,
@@ -252,12 +260,14 @@ something.
   Deferred (the user, 2026-12-07): refresh them with
   `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
   FR stays out of overpass_servers.txt.
-- `test` e0ab52f (2026-12-09) = dev + #171 (enlarged GO2 pieces
-  replaced by fallback with detail, colour matched) and #172 (ArcticDEM
-  as custom DEM source, opt-in) and #173 (XP12 sea textures fade into
-  X-Plane's water colour offshore): 1032 tests, regression PASS
-  (byte-identical); dev not fast-forwarded yet (needs the user's OK).
-- `dev` (2026-12-08, d5a713a + docs), pushed: issues #1-#170
+- `dev` = `test` a88fcd7 (2026-12-09), pushed: + #171 (enlarged GO2
+  pieces replaced by fallback with detail, colour matched), #172
+  (ArcticDEM as custom DEM source, opt-in), #173 (XP12 sea textures
+  fade into X-Plane's water colour offshore): 1032 tests, regression
+  PASS (byte-identical), sims 15/15, GUI smoke 11/11 on a88fcd7.
+  #173 reaches built tiles only through step 3 or
+  `tools\refresh_xp_water.py` (below).
+- Before (2026-12-08, d5a713a + docs): issues #1-#170
   fixed (996 unit tests, regression PASS on the new baseline
   d5a713a_frozen, made 2026-12-08 for #169; sims 15/15 on d5a713a; GUI
   smoke 11/11 on d5a713a, 2026-12-08). #169 and #170 change every
