@@ -896,7 +896,7 @@ def _note_coarse_imagery(tile, coarse):
 
 def _note_fallback_imagery(tile, used):
     """One logged NOTE for the textures with pieces from a fallback
-    provider ({file name: [codes]}, IMG.fallback_imgs, #117)."""
+    provider ({file name: [codes]}, IMG.fallback_imgs, #117, #171)."""
     if not used:
         return
     codes = sorted({c for v in used.values() for c in v})
@@ -904,7 +904,8 @@ def _note_fallback_imagery(tile, used):
         0, "   NOTE:", len(used), "texture(s) of tile",
         FNAMES.short_latlon(tile.lat, tile.lon), "have pieces from",
         ", ".join(codes), "(provider", tile.default_website,
-        "has no image at that zoom level there), e.g.",
+        "has no image there at that zoom level, or only a lower one",
+        "enlarged), e.g.",
         sorted(used)[0] + ".",
     )
 

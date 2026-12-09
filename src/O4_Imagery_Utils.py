@@ -77,6 +77,35 @@ COARSE_NOTE_FROM = 6  # the first level the old limit never reached
 # where GO2 has ZL12. A fallback piece can differ in colour from its
 # neighbours. Empty: off.
 imagery_fallback = ["Arc", "BI"]
+# A provider can also answer with an image that is only a lower level
+# enlarged (#171): GO2 does over much of the Arctic, Patagonia and Labrador,
+# blurred blocks with a "(c) Google" mark, where Arc or Bing have real
+# detail at the asked level (2026-12-08: 165 of 180 such pieces sampled on
+# +58-066, 142 of 220 on +65-067). An enlarged piece has coarse contrast
+# but almost nothing finer than 2 px: the mean grey difference between the
+# piece and its own half resolution is below ENLARGED_DETAIL while the 16 x
+# 16 block means vary by ENLARGED_CONTRAST or more (featureless water, snow
+# and cloud have no coarse contrast and are left alone). Measured on built
+# textures: enlarged GO2 pieces 0.1-1.2, real Arc pieces >= 2.4. Such a
+# piece is asked from imagery_fallback too, and replaced only by one that
+# passes the test (smooth water stays smooth in every provider).
+# Nor may it have one sharp edge: dark sea with a few ice floes has a low
+# mean detail and coarse contrast too, but the floes' edges are sharp
+# (99.9th percentile of the same difference: 51 grey levels in the median
+# on +58-066's floe pieces, 6 on enlarged pieces in Labrador and
+# Patagonia, and at most 32 on enlarged ones with bright snow patches or
+# a mosaic seam); a fallback of another date there turned the floes into
+# ghost blobs.
+ENLARGED_DETAIL = 1.5
+ENLARGED_CONTRAST = 6.0
+ENLARGED_EDGE = 40.0
+# Whether a texture takes them is decided once all its pieces are in: by
+# the median difference of their coarse colours (16 x 16 block means, mean
+# |RGB|) to the provider's own pieces, 12-17 where Arc matches GO2 in
+# Labrador and Patagonia, 48 where Arc shows snow on +65-067's summer
+# coast. A taken piece keeps the fallback's detail under the provider's
+# coarse colours, so it fits its neighbours.
+SWAP_COLOUR_MAX = 25.0
 # Textures with pieces from a fallback provider:
 # {tile coords: {file name: [provider codes]}} (#117).
 fallback_imgs = {}
@@ -92,11 +121,42 @@ class ImageryReport:
         self.coarsest_zl = None  # lowest zoom level a piece came from
         self.down_sample = 0  # how far below the asked zoom level that is
         self.fallbacks = set()  # codes of the fallback providers used
+        # (til_x, til_y, code, fallback piece, provider piece) for pieces
+        # the provider only had enlarged (#171), decided per texture; only
+        # gathered for a caller that takes them (build_texture_from_tilbox)
+        self.takes_offers = False
+        self.offers = []
         self._lock = threading.Lock()
 
     def fell_back(self, code):
         with self._lock:
             self.fallbacks.add(code)
+
+    def offer(self, til_x, til_y, code, image, own):
+        with self._lock:
+            self.offers.append((til_x, til_y, code, image, own))
+
+    def take_offers(self, big_image, til_x_min, til_y_min, size):
+        """Paste the fallback pieces offered for enlarged ones into
+        big_image (#171), colour matched to the provider's own pieces, if
+        their colours agree with them on the whole (median coarse colour
+        difference at most SWAP_COLOUR_MAX): a fallback taken in another
+        season (snow on +65-067's coast in Arc, summer in GO2) would make
+        a patchwork, so the whole texture keeps the provider's then.
+        Returns the number of pieces pasted."""
+        (offers, self.offers) = (self.offers, [])
+        if not offers:
+            return 0
+        diff = numpy.median([colour_difference(own, image)
+                             for (_, _, _, image, own) in offers])
+        if diff > SWAP_COLOUR_MAX:
+            return 0
+        for (til_x, til_y, code, image, own) in offers:
+            big_image.paste(colour_matched(image, own),
+                            ((til_x - til_x_min) * size,
+                             (til_y - til_y_min) * size))
+            self.fell_back(code)
+        return len(offers)
 
     def got(self, zoomlevel, down_sample):
         with self._lock:
@@ -1443,6 +1503,18 @@ def get_wmts_image(tilematrix, til_x, til_y, provider, http_session,
             width, height, url, request_headers, http_session
         )
         if success and not down_sample:
+            if (fallback and report is not None and report.takes_offers
+                    and provider.get("grid_type") == "webmercator"
+                    and is_enlarged(data)):
+                # Only a lower level enlarged: a fallback with real detail
+                # at this level may be better; the texture decides once
+                # all its pieces are in (#171).
+                found = _fallback_piece(tilematrix_orig, til_x_orig,
+                                        til_y_orig, provider, http_session,
+                                        need_detail=True)
+                if found:
+                    report.offer(til_x_orig, til_y_orig, found[0], found[1],
+                                 data)
             return (success, data)
         elif success and down_sample:
             if report is not None:
@@ -1490,11 +1562,71 @@ def get_wmts_image(tilematrix, til_x, til_y, provider, http_session,
             return _white_piece(width, height, report, no_data=False)
 
 
-def _fallback_piece(tilematrix, til_x, til_y, provider, http_session):
+def _detail_and_contrast(image):
+    """(fine detail, coarse contrast, sharpest edge) of a piece in grey
+    levels (#171): mean difference to its own half resolution, the
+    spread of its 16 x 16 block means, and the 99.9th percentile of that
+    difference; None for sides not a multiple of 32 px."""
+    g = numpy.asarray(image.convert("L"), dtype=numpy.float32)
+    (h, w) = g.shape
+    if not h or not w or h % 32 or w % 32:
+        return None
+    half = g.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))
+    diff = numpy.abs(g - numpy.repeat(numpy.repeat(half, 2, 0), 2, 1))
+    coarse = g.reshape(16, h // 16, 16, w // 16).mean(axis=(1, 3)).std()
+    return (float(diff.mean()), float(coarse),
+            float(numpy.percentile(diff, 99.9)))
+
+
+def is_enlarged(image):
+    """True if image (a provider piece) is a lower zoom level enlarged:
+    coarse contrast but almost no detail finer than 2 px, and no sharp
+    edge anywhere (#171)."""
+    dc = _detail_and_contrast(image)
+    return bool(dc and dc[1] >= ENLARGED_CONTRAST
+                and dc[0] < ENLARGED_DETAIL and dc[2] < ENLARGED_EDGE)
+
+
+def has_detail(image):
+    """True if image has real detail at its own resolution (#171): what a
+    fallback piece needs to replace an enlarged one (a flat placeholder
+    or another enlarged piece does not)."""
+    dc = _detail_and_contrast(image)
+    return bool(dc and dc[0] >= ENLARGED_DETAIL)
+
+
+def _coarse_colours(image, size):
+    """image's 16 x 16 block means, enlarged smoothly to size (float)."""
+    small = image.convert("RGB").resize((16, 16), Image.Resampling.BOX)
+    return numpy.asarray(small.resize(size, Image.Resampling.BICUBIC),
+                         dtype=numpy.float32)
+
+
+def colour_difference(a, b):
+    """Mean |RGB| difference of the 16 x 16 block means of two pieces."""
+    (ca, cb) = (
+        numpy.asarray(x.convert("RGB").resize((16, 16), Image.Resampling.BOX),
+                      dtype=numpy.float32) for x in (a, b))
+    return float(numpy.abs(ca - cb).mean())
+
+
+def colour_matched(image, own):
+    """image's detail (finer than 1/16 of a piece) under own's coarse
+    colours (#171): a fallback piece that fits the provider's pieces."""
+    size = image.size
+    a = numpy.asarray(image.convert("RGB"), dtype=numpy.float32)
+    a = a - _coarse_colours(image, size) + _coarse_colours(own, size)
+    return Image.fromarray(a.clip(0, 255).round().astype(numpy.uint8))
+
+
+def _fallback_piece(tilematrix, til_x, til_y, provider, http_session,
+                    need_detail=False):
     """(code, image) from the first imagery_fallback provider that has the
     piece at this very level (#117), or None. Only webmercator providers
     with the same piece size fit; a fallback is asked once, without going
-    down itself (the main provider's lower levels come next)."""
+    down itself (the main provider's lower levels come next). need_detail:
+    the provider's own piece is enlarged (#171), so only a fallback piece
+    with real detail counts."""
     size = provider.get("tile_size", 256)
     for code in imagery_fallback:
         other = providers_dict.get(code)
@@ -1506,7 +1638,7 @@ def _fallback_piece(tilematrix, til_x, til_y, provider, http_session):
         (success, image) = get_wmts_image(
             tilematrix, til_x, til_y, other, http_session,
             fallback=False, max_down_sample=0)
-        if success:
+        if success and (not need_detail or has_detail(image)):
             if image.mode != "RGB":
                 image = image.convert("RGB")
             return (code, image)
@@ -1642,6 +1774,8 @@ def build_texture_from_tilbox(tilbox, zoomlevel, provider, progress=None,
     width = height = provider["tile_size"]
     big_image = Image.new("RGB", (width * parts_x, height * parts_y))
     max_threads = _max_threads(provider)
+    if report is not None:
+        report.takes_offers = True
     # we set-up the queue of downloads
     http_session = texture_session(max_threads)
     download_queue = queue.Queue()
@@ -1669,6 +1803,8 @@ def build_texture_from_tilbox(tilbox, zoomlevel, provider, progress=None,
         )
     finally:
         http_session.close()
+    if report is not None:
+        report.take_offers(big_image, til_x_min, til_y_min, width)
     # once out big_image has been filled and we return it
     return (success, big_image)
 
