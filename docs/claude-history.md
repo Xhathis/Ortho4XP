@@ -3030,6 +3030,26 @@ fix/enlarged-imagery before its edge rule. Report
   -> 1.92 (measured against ArcticDEM itself). The runway slope 1.74 %
   is unchanged. The user viewed it 2026-12-09: terrain good. The light
   water patches seen there are #173 (also in the production tile).
+- **#173 XP12 sea patches** (`fix/xp-water` from dev d41f6b0, commit
+  6a28846, on test e0ab52f 2026-12-09). Found in the user's BGBW
+  screenshots and also present in the production +61-046. A sea triangle
+  whose texture (by barycentre) has a mask gets WATER_COLOR_MASK; else it
+  is plain water. Diagnostic pack `G:\Ortho4XP_tests\water173\..._w173`
+  recoloured the alpha-0 pixels magenta, black and white in turn: X-Plane
+  draws the texture RGB under the water as the water colour, wholly. Plain
+  water takes X-Plane's map `Resourcesitmaps\world\water\<10x10>  <tile>.png` (512 px/deg, north up, RGB ~ (27,51,57) at +61-046;
+  `any.png` = (13,32,51) elsewhere). Of the user's 1,303 tiles with
+  masked sea, 1,261 have a map. Fix: new `O4_XP_Water`;
+  `IMG._imprint_mask` fades the colour under the water into the map
+  colour over FADE_M = 300 m from the shore (mask >= 128; with alpha > 0
+  as the shore, the DXT5 alpha tail 2-10 kept the photo 700 m out, pack
+  w173b). X-Plane is found next to custom_overlay_src; without it the
+  texture is unchanged, with a NOTE. Pack w173c (real function, JPGs from
+  F:) viewed by the user: open water even. 8 tests, 1032 on test, pyflakes
+  0, regression `test173` PASS (its config is XP11 water, so the new path
+  is not run there). Not verified: a full step 3 through convert_texture.
+  Existing tiles keep their DDS until step 3 rebuilds them (a DXT5 >= 20
+  MB is reused). Left over: #174 and #175.
 - Alps DEM sample (2026-12-09): the 33 Alpine HGTs are 0.5" sonny lidar
   files, 2.2 m from Bavarian DGM1; Copernicus GLO-30 is 21 m off there.
   Dropped.
