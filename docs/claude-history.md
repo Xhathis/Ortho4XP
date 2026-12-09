@@ -2994,6 +2994,46 @@ mesh_error_tol=0.5 added to Ortho4XP.cfg and all 1,739 tile configs.
   largest error (11 m at Stevns) is a 40 m cliff inside one DEM sample.
   996 tests. CHANGES OUTPUT where mesh_error_tol > 0.
 
+**#171-#172** (2026-12-08/09; branches from dev d41f6b0, merged into
+test 4cd2695 and be5772c 2026-12-09). Checks on test be5772c: 1024
+passed, pyflakes 0, regression `test171_172` PASS (byte-identical).
+Sims 15/15 on fix/arcticdem (`sims_fix172.log`) and on
+fix/enlarged-imagery before its edge rule. Report
+`G:\Ortho4XP_tests\status_report_2026-12-08.md`.
+- **#171 enlarged provider pieces** (`fix/enlarged-imagery`, commit
+  380d431). GO2 answers with lower levels enlarged over much of the
+  Arctic, Patagonia and Labrador. A piece is enlarged when coarse
+  contrast >= 6, mean detail < 1.5, and 99.9th percentile edge < 40
+  (`ENLARGED_*` in O4_Imagery_Utils). Such a piece is asked from
+  imagery_fallback, which must have detail (`has_detail`). A texture
+  takes the offers only if the median 16x16 colour difference is <= 25
+  (`SWAP_COLOUR_MAX`), colour matched (`colour_matched`, 16x16 blocks;
+  4x4 and 1x1 showed piece squares). The edge rule exists because dark
+  sea with sharp ice floes was a false positive (p99.9 ~51; enlarged ~6,
+  enlarged with snow up to 32). Test +58-066 (Kangiqsualujjuaq CYLU,
+  `G:\Ortho4XP_tests\lab171`, built 1151 s, lint ok): enlarged pieces
+  10,199 -> 4,032 in 298 textures; mean texture colour change <= 0.3.
+  The user viewed it 2026-12-09: the brown/purple seam near CYLU is GO2's
+  own scene mosaic (also in the production tile, `lab171\mosaic`), not
+  #171. CHANGES OUTPUT for textures downloaded from now on (not DSF or
+  masks).
+- **#172 ArcticDEM** (`fix/arcticdem`, commit 6983181). New
+  `O4_ArcticDEM.py`: custom_dem = the ArcticDEM source builds
+  `<base>_ArcticDEM.tif` from the PGC v4.1 10 m mosaic. It reads it over
+  STAC + /vsicurl/, goes ellipsoid -> EGM96 with PROJ's
+  us_nga_egm96_15.tif (downloaded once into Elevation_data\geoid), fills
+  gaps from the tile's HGT, and writes a `.none` marker for no coverage.
+  Off unless chosen. Test +61-046 (Narsarsuaq BGBW,
+  `G:\Ortho4XP_tests\narsa172`, 644 s, lint ok): the sea surface is
+  -0.08 m vs the geoid, while the HGT is +4 m high and shifted 19 m. Mesh
+  vs ArcticDEM: RMSE 8.22 -> 1.08 m, p99 24.0 -> 1.96, steep slopes 14.75
+  -> 1.92 (measured against ArcticDEM itself). The runway slope 1.74 %
+  is unchanged. The user viewed it 2026-12-09: terrain good. The light
+  water patches seen there are #173 (also in the production tile).
+- Alps DEM sample (2026-12-09): the 33 Alpine HGTs are 0.5" sonny lidar
+  files, 2.2 m from Bavarian DGM1; Copernicus GLO-30 is 21 m off there.
+  Dropped.
+
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
 - Cached build ~110 s: step 1 ~44 s (Vector_Utils insert_edge/rtree

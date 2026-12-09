@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #171). An open one is listed under
+- New issues are numbered on (next: #174). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   996 tests on test with #170). `tests/conftest.py` switches to an empty
+   1024 tests on test with #172). `tests/conftest.py` switches to an empty
    temp folder before any O4 module is imported, so tests never touch the
    user's data. Run them before every commit; add a test before changing
    a pure function; new tests should fail on dev where testable.
@@ -252,7 +252,11 @@ something.
   Deferred (the user, 2026-12-07): refresh them with
   `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
   FR stays out of overpass_servers.txt.
-- `dev` = `test` (2026-12-08, d5a713a + docs), pushed: issues #1-#170
+- `test` be5772c (2026-12-09) = dev + #171 (enlarged GO2 pieces
+  replaced by fallback with detail, colour matched) and #172 (ArcticDEM
+  as custom DEM source, opt-in): 1024 tests, regression PASS
+  (byte-identical); dev not fast-forwarded yet (needs the user's OK).
+- `dev` (2026-12-08, d5a713a + docs), pushed: issues #1-#170
   fixed (996 unit tests, regression PASS on the new baseline
   d5a713a_frozen, made 2026-12-08 for #169; sims 15/15 on d5a713a; GUI
   smoke 11/11 on d5a713a, 2026-12-08). #169 and #170 change every
@@ -326,7 +330,14 @@ something.
 
 ## Open issues
 
-None.
+- **#173 XP12 sea patches** (found 2026-12-09, the user's BGBW
+  screenshots, also in the production +61-046): with
+  imprint_masks_to_dds, a sea triangle gets WATER_COLOR_MASK water
+  tinted by the photo when the texture under its barycentre has a mask
+  (`MASK.needs_mask`, max > 30), else plain X-Plane water
+  (`O4_DSF_Utils` ~l.885-933). Large offshore triangles then show
+  light, straight-edged patches where the photo's sea is lighter than
+  the XP sea (glacial fjords), and cyan shallows cut at triangle edges.
 
 ## Coding style
 
