@@ -3051,6 +3051,42 @@ fix/enlarged-imagery before its edge rule. Report
   is not run there). Not verified: a full step 3 through convert_texture.
   Existing tiles keep their DDS until step 3 rebuilds them (a DXT5 >= 20
   MB is reused). Left over: #174 and #175.
+- **#174 straight water edges into the shore** (`fix/water-seams` from
+  dev a88fcd7, commit 08c949a, on test 9f02495 2026-12-09). Seen at BGBW
+  (pack w173c) and CYLU. Cause: #173's fade measured the distance to the
+  shore inside each texture's own mask, so the fade weight jumped at
+  texture borders, and a plain-water texture next to a masked one
+  showed a straight edge into the shore (the first idea, per-triangle
+  texture choice in the DSF, was not needed). Fix in `O4_XP_Water`:
+  `shore_fade` measures the distance (skfmm) on a 3x3 mosaic of the
+  step 2.5 mask blocks (BLOCK 512 px, 32 cached; a missing neighbour
+  block is land or water from the centre's facing edge or corner, a
+  missing centre is water), over the texture's square plus a margin
+  of ceil(FADE_M/dx)+2, cropped and resized to the texture's grid.
+  `IMG._imprint_mask` passes it to `blend_water_colour(fade=...)`.
+  `fade_only_mask` gives a sea texture without a mask of its own an
+  all-water mask when the fade is below FADE_SEEN 0.98 somewhere in it
+  (`O4_DSF_Utils` sea loop), so it is masked and faded too. Only with
+  XP12 water, imprint_masks_to_dds and the X-Plane water map; without
+  masks (built tiles, refresh_xp_water.py) the per-texture fade stays.
+  6 tests (1038 on test), pyflakes 0, regression `ws174` PASS
+  (byte-identical; XP11 water there). Test build of +58-066 in
+  `G:\Ortho4XP_tests\lab174` (detached a88fcd7 + the fix files,
+  junctions to F:, 11m38s, 298 textures, 47 _sea.ter, tile check ok,
+  limit_tris reached as usual): masked|masked border jumps > 15 fell
+  from 10.7% to 3.6% (the rest is glint and whitecaps in the photo);
+  masked|plain borders were already within 12 of the X-Plane map on
+  98.1% of samples. fade_only_mask added no texture there.
+- Colour matching test c4 (2026-12-09, `G:\Ortho4XP_tests\colour\
+  tools\colour_pack.py`, pack `colour\pack\zOrtho4XP_+58-066`, lab174
+  DSF): per-zoom correction grids against GO2 ZL12. ZL18 airport cover
+  vs the ZL16 around it is unchanged from c3 (step median 4.3, max
+  20.6): the step is fine-scale, so it needs a blend of ZL18 into the
+  ZL16 photo along the cover's edge, not a coarser correction. Soft
+  brown/grey changes inside the ortho are probably GO2 scene-date
+  borders, which the ZL12 reference has too. The green areas in the
+  user's CYLU screenshots were neighbour tiles whose c3 packs had been
+  deleted (dangling shortcuts: X-Plane's default land).
 - Alps DEM sample (2026-12-09): the 33 Alpine HGTs are 0.5" sonny lidar
   files, 2.2 m from Bavarian DGM1; Copernicus GLO-30 is 21 m off there.
   Dropped.
