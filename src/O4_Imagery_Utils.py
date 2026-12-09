@@ -21,6 +21,7 @@ import O4_Mask_Utils as MASK
 import O4_Mesh_Utils as MESH
 import O4_OSM_Utils as OSM
 import O4_UI_Utils as UI
+import O4_XP_Water as XPW
 import O4_Vector_Utils as VECT
 from O4_Parallel_Utils import parallel_execute
 
@@ -2575,6 +2576,20 @@ def combine_textures(tile, til_x_left, til_y_top, zoomlevel, provider_code):
 
 ################################################################################
 
+def _imprint_mask(tile, big_image, mask_im, til_x_left, til_y_top,
+                  zoomlevel, type):
+    """big_image with mask_im as its alpha. For a DDS with XP12 water its
+    colour under the water is first faded into X-Plane's own water colour
+    away from the shore (#173): X-Plane draws that colour as the water's,
+    and plain water triangles next to it take X-Plane's."""
+    if type == "dds" and tile.water_tech == "XP12":
+        big_image = XPW.blend_water_colour(
+            big_image.convert("RGB"), mask_im, tile.lat, tile.lon,
+            til_x_left, til_y_top, zoomlevel)
+    big_image.putalpha(mask_im.resize((4096, 4096), Image.Resampling.BICUBIC))
+    return big_image
+
+
 ################################################################################
 def convert_texture(
     tile, til_x_left, til_y_top, zoomlevel, provider_code, type="dds"
@@ -2661,7 +2676,8 @@ def convert_texture(
         )
         if masked_texture:
             UI.vprint(2, "      Applying alpha mask directly to orthophoto.")
-            big_image.putalpha(mask_im.resize((4096, 4096), Image.Resampling.BICUBIC))
+            big_image = _imprint_mask(tile, big_image, mask_im, til_x_left,
+                                      til_y_top, zoomlevel, type)
             if type == "dds":
                 try:
                     os.remove(
@@ -2697,7 +2713,8 @@ def convert_texture(
             )
         if masked_texture:
             UI.vprint(2, "      Applying alpha mask directly to orthophoto.")
-            big_image.putalpha(mask_im.resize((4096, 4096), Image.Resampling.BICUBIC))
+            big_image = _imprint_mask(tile, big_image, mask_im, til_x_left,
+                                      til_y_top, zoomlevel, type)
             if type == "dds":
                 try:
                     os.remove(
