@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #174). An open one is listed under
+- New issues are numbered on (next: #176). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   1024 tests on test with #172). `tests/conftest.py` switches to an empty
+   1032 tests on test with #173). `tests/conftest.py` switches to an empty
    temp folder before any O4 module is imported, so tests never touch the
    user's data. Run them before every commit; add a test before changing
    a pure function; new tests should fail on dev where testable.
@@ -252,9 +252,10 @@ something.
   Deferred (the user, 2026-12-07): refresh them with
   `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
   FR stays out of overpass_servers.txt.
-- `test` be5772c (2026-12-09) = dev + #171 (enlarged GO2 pieces
+- `test` e0ab52f (2026-12-09) = dev + #171 (enlarged GO2 pieces
   replaced by fallback with detail, colour matched) and #172 (ArcticDEM
-  as custom DEM source, opt-in): 1024 tests, regression PASS
+  as custom DEM source, opt-in) and #173 (XP12 sea textures fade into
+  X-Plane's water colour offshore): 1032 tests, regression PASS
   (byte-identical); dev not fast-forwarded yet (needs the user's OK).
 - `dev` (2026-12-08, d5a713a + docs), pushed: issues #1-#170
   fixed (996 unit tests, regression PASS on the new baseline
@@ -330,14 +331,18 @@ something.
 
 ## Open issues
 
-- **#173 XP12 sea patches** (found 2026-12-09, the user's BGBW
-  screenshots, also in the production +61-046): with
-  imprint_masks_to_dds, a sea triangle gets WATER_COLOR_MASK water
-  tinted by the photo when the texture under its barycentre has a mask
-  (`MASK.needs_mask`, max > 30), else plain X-Plane water
-  (`O4_DSF_Utils` ~l.885-933). Large offshore triangles then show
-  light, straight-edged patches where the photo's sea is lighter than
-  the XP sea (glacial fjords), and cyan shallows cut at triangle edges.
+- **#174 plain-water triangles reach the shore** (2026-12-09, BGBW,
+  pack w173c): a sea triangle takes the texture under its barycentre; a
+  large one centred in an all-water square is plain water even where it
+  touches the shore, next to masked triangles that show the photo's
+  shallows (within #173's 300 m fade), so a straight edge runs into the
+  shore. Needs per-triangle texture choice near the shore (mesh/DSF),
+  or a shorter fade as a stopgap.
+- **#175 dark patches along cliffs** (2026-12-09, BGBW, w173c, also
+  before #173): sawtooth and rectangular dark-blue areas at the shore with
+  no glint or waves. Likely land triangles over water showing the photo's
+  sea opaque (OSM coastline seaward of the photo's). Unverified: check
+  tri_types in the mesh there.
 
 ## Coding style
 
