@@ -3037,7 +3037,8 @@ fix/enlarged-imagery before its edge rule. Report
   is plain water. Diagnostic pack `G:\Ortho4XP_tests\water173\..._w173`
   recoloured the alpha-0 pixels magenta, black and white in turn: X-Plane
   draws the texture RGB under the water as the water colour, wholly. Plain
-  water takes X-Plane's map `Resourcesitmaps\world\water\<10x10>  <tile>.png` (512 px/deg, north up, RGB ~ (27,51,57) at +61-046;
+  water takes X-Plane's map `Resources\bitmaps\world\water\<10x10>\<tile>.png`
+  (512 px/deg, north up, RGB ~ (27,51,57) at +61-046;
   `any.png` = (13,32,51) elsewhere). Of the user's 1,303 tiles with
   masked sea, 1,261 have a map. Fix: new `O4_XP_Water`;
   `IMG._imprint_mask` fades the colour under the water into the map
