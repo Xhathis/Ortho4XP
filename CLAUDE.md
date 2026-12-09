@@ -92,7 +92,7 @@ something.
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   1032 tests on test with #173). `tests/conftest.py` switches to an empty
+   1038 tests on test with #174). `tests/conftest.py` switches to an empty
    temp folder before any O4 module is imported, so tests never touch the
    user's data. Run them before every commit; add a test before changing
    a pure function; new tests should fail on dev where testable.
@@ -141,7 +141,9 @@ something.
    identical to the pack the user viewed; dry run 2026-12-09: 80,831
    textures in 1,280 tiles, ~1.8 TB rewritten, ~1.4 s each on 2
    workers; 2,029 without a cached JPG, DFA among them, left as
-   they are; --apply only with the user's OK),
+   they are; --apply only with the user's OK; it gives #173 only, not
+   #174: the step 2.5 masks of built tiles are gone, so each texture
+   fades on its own mask and the DSF keeps its _sea.ter choice),
    `sim_custom_dem_gap.py`, `sim_batch_cleaning.py`, `check_overpass_slot.py`,
    `check_step3_provider.py`, `probe_mesh.py`, `pe_stack.py`,
    `fetch_osm_api.py`, `fix_dem_folders.py`, `verify_copy.py`,
@@ -267,6 +269,12 @@ something.
   PASS (byte-identical), sims 15/15, GUI smoke 11/11 on a88fcd7.
   #173 reaches built tiles only through step 3 or
   `tools\refresh_xp_water.py` (below).
+- `test` 9f02495 (2026-12-09) = dev + #174 (the shore fade continues
+  across texture borders, from a 3x3 mosaic of the step 2.5 mask
+  blocks): 1038 tests, regression PASS (byte-identical); test build
+  of +58-066 (CYLU) in `G:\Ortho4XP_tests\lab174`. Not on dev yet
+  (needs sims, GUI smoke and the user's OK). #174 acts only when
+  steps 2.5 and 3 run together (the masks are deleted after step 3).
 - Before (2026-12-08, d5a713a + docs): issues #1-#170
   fixed (996 unit tests, regression PASS on the new baseline
   d5a713a_frozen, made 2026-12-08 for #169; sims 15/15 on d5a713a; GUI
@@ -341,18 +349,14 @@ something.
 
 ## Open issues
 
-- **#174 plain-water triangles reach the shore** (2026-12-09, BGBW,
-  pack w173c): a sea triangle takes the texture under its barycentre; a
-  large one centred in an all-water square is plain water even where it
-  touches the shore, next to masked triangles that show the photo's
-  shallows (within #173's 300 m fade), so a straight edge runs into the
-  shore. Needs per-triangle texture choice near the shore (mesh/DSF),
-  or a shorter fade as a stopgap.
 - **#175 dark patches along cliffs** (2026-12-09, BGBW, w173c, also
   before #173): sawtooth and rectangular dark-blue areas at the shore with
-  no glint or waves. Likely land triangles over water showing the photo's
-  sea opaque (OSM coastline seaward of the photo's). Unverified: check
-  tri_types in the mesh there.
+  no glint or waves. Diagnostic pack d175 (+61-046): the opaque band over
+  sea triangles is thin and the land triangles within 60 m of the coast
+  follow the photo's shore, so probably the same texture-border fade
+  step as #174, not OSM vs photo coastline. Waiting for the user to
+  report the d175 colour (yellow, magenta or none) at a dark patch;
+  recheck after a build with #174.
 
 ## Coding style
 
