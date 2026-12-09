@@ -2583,9 +2583,13 @@ def _imprint_mask(tile, big_image, mask_im, til_x_left, til_y_top,
     away from the shore (#173): X-Plane draws that colour as the water's,
     and plain water triangles next to it take X-Plane's."""
     if type == "dds" and tile.water_tech == "XP12":
+        # the fade from step 2.5's masks around the texture, so it goes
+        # on across the texture's edge (#174)
+        fade = XPW.shore_fade(tile, til_x_left, til_y_top, zoomlevel,
+                              min(XPW.GRID, big_image.size[0]))
         big_image = XPW.blend_water_colour(
             big_image.convert("RGB"), mask_im, tile.lat, tile.lon,
-            til_x_left, til_y_top, zoomlevel)
+            til_x_left, til_y_top, zoomlevel, fade=fade)
     big_image.putalpha(mask_im.resize((4096, 4096), Image.Resampling.BICUBIC))
     return big_image
 

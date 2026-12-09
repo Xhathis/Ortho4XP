@@ -18,6 +18,7 @@ import O4_Mask_Utils as MASK
 import O4_Mesh_Utils as MESH
 import O4_Overlay_Utils as OVL
 import O4_UI_Utils as UI
+import O4_XP_Water as XPW
 
 quad_init_level = 3
 quad_capacity_high = 50000
@@ -899,6 +900,10 @@ def build_dsf(tile, download_queue):
             # if not we need to check with masks values
             if terrain_attributes not in skipped_terrains_for_masking:
                 mask_im = MASK.needs_mask(tile, *texture_attributes)
+                if not mask_im:
+                    # no shore of its own, but the photo's water near one
+                    # just beyond its edge shows next to it (#174)
+                    mask_im = XPW.fade_only_mask(tile, *texture_attributes)
                 if mask_im:
                     UI.vprint(2, "      Use of an alpha mask.")
                     needs_new_terrain = True
