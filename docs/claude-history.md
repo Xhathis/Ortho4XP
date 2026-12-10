@@ -3134,6 +3134,70 @@ fix/enlarged-imagery before its edge rule. Report
   11/11. Both runs appended "coast_snap_dem is missing from config"
   lines to the user's Ortho4XP.log; they were cut off again and the
   log's hash matches the one taken before.
+- **Configs for the snap (2026-12-10, the user's OK):**
+  `coast_snap_dem=False` added after clean_bad_geometries in
+  Ortho4XP.cfg and all 1,739 tile configs (backup
+  `cfg_backups\2026-12-10_coast_snap_dem`; the GUI's "missing from
+  config" log lines stop, GUI smoke 11/11 with the 3 files
+  hash-identical). Why not on for all: `coast175\snap_effect.py` (no
+  build) moved good OSM coasts 5-10 m for no visible gain (Reykjavik,
+  Lofoten: only 10% of points placed by the DEM, the 40 m smoothing
+  rounds quays and coves; Sogndal: 48% of points > 10 m off, ArcticDEM
+  smearing fjord sides). Selection by `coast175\stair_scan.py` (cached
+  coastlines, no download, 17 s for all tiles): share of the coast in
+  raster steps (10-250 m segments, alternating ~90 deg turns). Surveyed
+  tiles: bad ones 1.9-4.6%, good ones 0.05-0.9%, Nuuk 1.18%. Top:
+  +63-068/+63-067 (Iqaluit, Canada) 13.5%. List
+  `batches\coast_snap_candidates_2026-12-10.txt`: 97 tiles >= 1.5%
+  with ArcticDEM (70 Greenland incl. 2 at Cape Farewell, 26 Canada,
+  Bjornoya) + Nuuk (survey 9% > 30 m out): `coast_snap_dem=True` and
+  custom_dem = ArcticDEM in those 98 (backups
+  `2026-12-10_coast_snap_on`, `2026-12-10_arcticdem_97_nuuk`). 48
+  staircase tiles south of 60 N (Bahamas 6.5%, Labrador, Red Sea...)
+  have no ArcticDEM: left until rebuilt for another reason.
+- **#177 lake shores snapped to ArcticDEM** (`fix/lake-snap` from dev
+  e62bcb6; commits 13e2f30 (water tag) and 44eda4d, on test 7aa0dd1
+  2026-12-10). `O4_Coast_Snap.snap_water`, called in include_water after
+  OSM_to_MultiPolygon (not for custom water): all rings of the water
+  areas (lakes and the large ones masked like the sea) oriented with
+  the water on the right and snapped together by `_snap_lines` (the
+  coastline's core, crossings across all rings). An invalid polygon
+  gets its rings back one at a time (`_valid_polygon`: of two clashing
+  rings the moved or smaller one; an OSM island touching the shore at
+  a point crossed it once moved); the final 2 m simplification keeps
+  topology and small rings. Rivers stay as OSM has them (first build:
+  braided rivers' moves were erratic): `VMAP.is_river_water`
+  (water=river, stream, canal, ditch, drain, rapids; waterway=
+  riverbank or dock), noted by a wrapper of the large-lakes filter;
+  polygons >= 50% covered by them are fixed in the snap, their rings
+  still count for crossings. Needs the water=* subtag in the cache:
+  TAGS_OF_INTEREST["water"] + "water", so every water cache no longer
+  fits and is made again from the store at its next step 1. A plain
+  regression run then downloaded denmark and sweden into the ws
+  (stopped). `osm_ab.py` A (dev e62bcb6) vs B (+ #177, overlay), same
+  extract copies: DSF and 17 masks byte-identical, the same 13,231
+  ways and 428 relations, B adds only water=* tags (1,972 lake, 31
+  river, 40 canal...). New baseline `test-7aa0dd1_frozen` (inputs of
+  d5a713a_frozen, hashes checked, + B's water cache): DSF and masks
+  byte-identical to d5a713a_frozen; regression.py points at it
+  (backup `cfg_backups\regression.py.2026-12-10.bak`); check run PASS.
+  21 snap tests (1063), pyflakes 0, sims 15/15 (`sims_7aa0dd1.log`),
+  GUI smoke 11/11 (3 files hash-identical). Water snap on +61-046:
+  6.6 s for 4,667 rings. Lab builds (lab174, src = fix/lake-snap):
+  +61-046 sea + lakes, rivers still snapped (`lablakes`): steep lake
+  shore > 30 m out on the water 11.6% -> 4.3%, median 14 -> 4 m, sea
+  unchanged. +61-046 with everything (rivers fixed, ArcticDEM mesh;
+  `laball`, 587 s): sea 1.1% > 30 m out, lakes 5.3%, 185 lakes
+  levelled (74), lint ok (hub_max 50). +63-068 Iqaluit (1084 s,
+  ArcticDEM covers all): OSM's coast lay on land there (production:
+  28.9% of steep sea shore > 30 m inland, median 22 m); snap moved it
+  seaward (median +16 m): > 30 m inland 11.1%, median 8 m, 0.2% out
+  on the water; lakes 2.4%; lint ok. Sample sheet
+  `coast175\before_after_+63-068.jpg`: the old edge a raster staircase
+  across the rock in all 12, the new one on the shore. Shore land
+  triangles > 60 deg with the ArcticDEM mesh: 5,729 -> 4,565 (+61-046),
+  29,849 -> 11,180 (+63-068): no new walls. No HGT-filled gaps on
+  either tile, so seams there were not checked.
 - Colour matching test c4 (2026-12-09, `G:\Ortho4XP_tests\colour\
   tools\colour_pack.py`, pack `colour\pack\zOrtho4XP_+58-066`, lab174
   DSF): per-zoom correction grids against GO2 ZL12. ZL18 airport cover

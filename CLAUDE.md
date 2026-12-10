@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #177). An open one is listed under
+- New issues are numbered on (next: #178). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   1053 tests on test with #176). `tests/conftest.py` switches to an empty
+   1063 tests on test with #177). `tests/conftest.py` switches to an empty
    temp folder before any O4 module is imported, so tests never touch the
    user's data. Run them before every commit; add a test before changing
    a pure function; new tests should fail on dev where testable.
@@ -104,8 +104,9 @@ something.
    <commit> [--label name] [--overlay <src_dir>]` — builds +55+012 (Arc
    ZL17) in the worktree `G:\Ortho4XP_tests\regression\ws` from frozen
    inputs and compares DSF, 17 masks and app log with the baseline
-   `G:\Ortho4XP_baseline\+55+012_Arc_ZL17_test-d5a713a_frozen\` (since
-   #169; mesh 1,044,192 triangles, no WARNING; its frozen config has
+   `G:\Ortho4XP_baseline\+55+012_Arc_ZL17_test-7aa0dd1_frozen\` (since
+   #177, the water cache with water=* tags; output as d5a713a_frozen
+   of #169: mesh 1,044,192 triangles, no WARNING; its frozen config has
    no mesh_error_tol, so the curvature test; its OSM caches come
    from Geofabrik extracts, see BASELINE.txt). `--overlay <wt>\src`
    builds a commit with a fix worktree's uncommitted O4_*.py over it
@@ -184,6 +185,17 @@ something.
   mesh_error_tol 0.5 (#170, since 2026-12-08; line added after
   coast_curv_ext in all 1,739 tile configs, backup
   `cfg_backups\2026-12-08_mesh_error_tol`),
+  coast_snap_dem False (#176, since 2026-12-10; line added after
+  clean_bad_geometries in all 1,739 tile configs, backup
+  `cfg_backups\2026-12-10_coast_snap_dem`); True (the user's OK,
+  2026-12-10) in the 97 tile configs of
+  `batches\coast_snap_candidates_2026-12-10.txt` (OSM coast >= 1.5%
+  raster staircase, `coast175\stair_scan.py`; 70 Greenland, 26
+  Canada, Bjornoya; backup `cfg_backups\2026-12-10_coast_snap_on`),
+  + Nuuk +64-052 (survey); these 98 also have custom_dem = ArcticDEM
+  (#172, the file the snap needs anyway; backup
+  `cfg_backups\2026-12-10_arcticdem_97_nuuk`): they get both at their
+  next steps 1-3,
   limit_tris 15 (since 2026-11-27; 40 made X-Plane hang loading 650 MB
   DSFs), max_levelled_segs 300000 (since 2026-11-27), mesh_zl 18,
   min_angle 10, mask_zl 16, road_level 5, airport cover ZL18 for all
@@ -350,11 +362,26 @@ something.
   removed (their junctions to F: were removed as links first), _wl_full,
   32 old regression results, the 4 old baselines, sims folders, all
   1,597 .dsf.bak (161.9 GiB). Kept: the source JPGs on F: (1.14 TB,
-  decide after phase 4), .cfg.bak. Baselines: d5a713a_frozen (#169, the default), 7ae452e_frozen (#166)
+  decide after phase 4), .cfg.bak. Baselines: 7aa0dd1_frozen (#177, the default), d5a713a_frozen (#169), 7ae452e_frozen (#166)
   and 5a22a0f_frozen (#155).
 
 ## Open issues
 
+- **Planned after the 98-tile rebuild (the user, 2026-12-10):
+  bathymetry depth colour for XP12 water** (from the phase 4 ideas
+  list). Texture only, like #173: the colour under the water from a
+  depth grid instead of a flat fade; reaches built tiles through a
+  texture refresh like `refresh_xp_water.py`, no steps 1-2. The other
+  phase 4 ideas are not started.
+
+- **#177 lake shores snapped too** (same setting; rivers, canals and
+  docks stay as OSM has them): on test 7aa0dd1 (2026-12-10), not dev.
+  The water cache keeps the water=* subtag: every water cache is made
+  again from the store at the next step 1; new regression baseline
+  7aa0dd1_frozen (output unchanged). Checks: 1063 tests, pyflakes 0,
+  regression PASS, sims 15/15 and GUI smoke 11/11 on 7aa0dd1. Lab
+  builds in lab174 with everything on (snap, lakes, ArcticDEM mesh):
+  +61-046 and +63-068 (Iqaluit), lint ok; details in the history.
 - **#176 coastline snap to ArcticDEM** (fixes #175; opt-in tile
   setting `coast_snap_dem`, default False): on dev and pushed
   (2026-12-10; branch and worktree deleted). Checks: 1053 tests, pyflakes 0, regression
