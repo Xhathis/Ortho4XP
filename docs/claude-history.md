@@ -3052,7 +3052,8 @@ fix/enlarged-imagery before its edge rule. Report
   Existing tiles keep their DDS until step 3 rebuilds them (a DXT5 >= 20
   MB is reused). Left over: #174 and #175.
 - **#174 straight water edges into the shore** (`fix/water-seams` from
-  dev a88fcd7, commit 08c949a, on test 9f02495 2026-12-09). Seen at BGBW
+  dev a88fcd7, commit 08c949a, on test 9f02495 2026-12-09, on dev
+  55bef7e and pushed 2026-12-10; branch and worktree deleted). Seen at BGBW
   (pack w173c) and CYLU. Cause: #173's fade measured the distance to the
   shore inside each texture's own mask, so the fade weight jumped at
   texture borders, and a plain-water texture next to a masked one

@@ -262,22 +262,21 @@ something.
   Deferred (the user, 2026-12-07): refresh them with
   `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
   FR stays out of overpass_servers.txt.
-- `dev` = `test` a88fcd7 (2026-12-09), pushed: + #171 (enlarged GO2
+- `dev` = `test` 55bef7e (2026-12-10), pushed: + #174 (the shore fade
+  continues across texture borders, from a 3x3 mosaic of the step 2.5
+  mask blocks): 1038 tests, regression PASS (byte-identical), sims
+  15/15 and GUI smoke 11/11 on 35eadc7 (same code). #174 acts only
+  when steps 2.5 and 3 run together (the masks are deleted after step
+  3). Test builds of +58-066 (CYLU) and +61-046 (BGBW, for #175, masks
+  and mesh kept, lint ok) in `G:\Ortho4XP_tests\lab174` (detached
+  35eadc7, its own cfg copy with cleaning_level 1, junctions to F:).
+- Before (2026-12-09, a88fcd7): + #171 (enlarged GO2
   pieces replaced by fallback with detail, colour matched), #172
   (ArcticDEM as custom DEM source, opt-in), #173 (XP12 sea textures
   fade into X-Plane's water colour offshore): 1032 tests, regression
   PASS (byte-identical), sims 15/15, GUI smoke 11/11 on a88fcd7.
   #173 reaches built tiles only through step 3 or
   `tools\refresh_xp_water.py` (below).
-- `test` 9f02495 (2026-12-09) = dev + #174 (the shore fade continues
-  across texture borders, from a 3x3 mosaic of the step 2.5 mask
-  blocks): 1038 tests, regression PASS (byte-identical); test build
-  of +58-066 (CYLU) in `G:\Ortho4XP_tests\lab174`. On 35eadc7 (+
-  docs): sims 15/15, GUI smoke 11/11 (2026-12-09 night). Not on dev
-  yet (needs the user's OK). #174 acts only when steps 2.5 and 3 run
-  together (the masks are deleted after step 3). lab174 (detached
-  35eadc7, its own cfg copy with cleaning_level 1) also holds a build
-  of +61-046 (BGBW, masks and mesh kept, lint ok) for #175.
 - Before (2026-12-08, d5a713a + docs): issues #1-#170
   fixed (996 unit tests, regression PASS on the new baseline
   d5a713a_frozen, made 2026-12-08 for #169; sims 15/15 on d5a713a; GUI
