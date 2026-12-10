@@ -192,3 +192,131 @@ def test_osm_crossing_of_its_own_is_left_as_it_is():
     (out, info) = COAST.snap_coastline(
         geometry.MultiLineString([line]), _dem(cliff), LAT)
     assert info["reverted"] == 0 and info["moved_5m"] > 0
+
+
+# Water areas (#177): a round lake at 100 m in a steep valley; its OSM
+# polygon is 40 m too small (its edge out on the water).
+CX, CY = 0.5, 0.5                          # lake centre, tile coordinates
+R_LAKE, R_ISLAND = 700.0, 250.0            # metres
+
+
+def _radial_dem(island=False):
+    """Lake level 100 m inside R_LAKE (and, with island, land again inside
+    R_ISLAND), steep ground outside."""
+    kx = GEO.lon_to_m(LAT + 0.5)
+    lat = GT[3] + (numpy.arange(NY) + 0.5) * GT[5]
+    lon = GT[0] + (numpy.arange(NX) + 0.5) * GT[1]
+    (X, Y) = numpy.meshgrid((lon - LON - CX) * kx, (lat - LAT - CY) * GEO.lat_to_m)
+    r = numpy.hypot(X, Y)
+    arr = numpy.where(r < R_LAKE, 100.0, numpy.minimum(250.0, 120 + 2 * (r - R_LAKE)))
+    if island:
+        arr = numpy.where(r < R_ISLAND, numpy.minimum(250.0, 120 + 2 * (R_ISLAND - r)), arr)
+    return COAST.grid_sampler(arr, GT, LAT, LON)
+
+
+def _circle(r_m, n=72, ccw=True):
+    kx = GEO.lon_to_m(LAT + 0.5)
+    a = numpy.linspace(0, 2 * numpy.pi, n, endpoint=False)
+    if not ccw:
+        a = -a
+    return numpy.stack([CX + r_m * numpy.cos(a) / kx,
+                        CY + r_m * numpy.sin(a) / GEO.lat_to_m], 1)
+
+
+def _radii(ring):
+    kx = GEO.lon_to_m(LAT + 0.5)
+    c = numpy.asarray(ring.coords)
+    return numpy.hypot((c[:, 0] - CX) * kx, (c[:, 1] - CY) * GEO.lat_to_m)
+
+
+@pytest.mark.parametrize("ccw", [True, False])
+def test_lake_too_small_grows_onto_its_shore(ccw):
+    # either orientation in: the rings are oriented before the snap
+    lake = geometry.Polygon(_circle(R_LAKE - 40, ccw=ccw))
+    ([out, none], info) = COAST.snap_water(
+        [geometry.MultiPolygon([lake]), geometry.MultiPolygon()], _radial_dem(), LAT)
+    assert none.is_empty
+    assert out.geom_type == "MultiPolygon" and out.is_valid
+    r = _radii(out.geoms[0].exterior)
+    assert numpy.median(r) == pytest.approx(R_LAKE, abs=8)
+    assert info["placed"] > 0 and info["invalid"] == 0
+
+
+def test_island_in_a_lake_shrinks_onto_its_shore():
+    # the island's OSM ring is 40 m too big (out on the water); the lake's
+    # outer ring is right
+    lake = geometry.Polygon(_circle(R_LAKE), [_circle(R_ISLAND + 40)])
+    ([out], info) = COAST.snap_water([lake], _radial_dem(island=True), LAT)
+    assert out.geom_type == "Polygon" and out.is_valid
+    assert numpy.median(_radii(out.interiors[0])) == pytest.approx(R_ISLAND, abs=8)
+    assert numpy.median(_radii(out.exterior)) == pytest.approx(R_LAKE, abs=8)
+
+
+def test_apply_water_keeps_the_areas_when_off():
+    areas = [geometry.Polygon(_circle(R_LAKE)), geometry.MultiPolygon()]
+    tile = types.SimpleNamespace(coast_snap_dem=False, lat=LAT, lon=LON)
+    assert COAST.apply_water(areas, tile) is areas
+
+
+def test_narrow_water_gives_no_evidence():
+    # a 120 m wide lake arm at 100 m between steep banks: every profile
+    # reaches the far bank within WATER_FROM_M..S_OUT_M, so no move
+    lat = GT[3] + (numpy.arange(NY) + 0.5) * GT[5]
+    m = numpy.abs((lat - LAT - CY) * GEO.lat_to_m)
+    col = numpy.where(m < 60, 100.0, numpy.minimum(250.0, 120 + 2 * (m - 60)))
+    sample = COAST.grid_sampler(numpy.repeat(col[:, None], NX, 1), GT, LAT, LON)
+    river = geometry.box(0.2, CY - 40 / GEO.lat_to_m, 0.8, CY + 40 / GEO.lat_to_m)
+    ([out], info) = COAST.snap_water([river], sample, LAT)
+    assert info["placed"] == 0
+    assert out.is_valid
+
+
+def test_island_touching_the_shore_gets_its_shape_back_alone():
+    # OSM: an island touching the lake's shore at one point (valid); moved
+    # 10 m outward it would cross the shore: only the island goes back
+    shell = numpy.array([(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)], float)
+    hole = numpy.array([(0, 5), (3, 4), (3, 6), (0, 5)], float)
+    p = geometry.Polygon(shell, [hole])
+    assert p.is_valid
+    moved_shell = shell * 1.01
+    moved_hole = hole - [1, 0]                  # now crosses the shell
+    out = COAST._valid_polygon(p, [moved_shell, moved_hole])
+    assert out is not None and out.is_valid
+    assert numpy.allclose(out.exterior.coords, moved_shell)
+    assert numpy.allclose(out.interiors[0].coords, hole)
+
+
+def test_small_ring_stays_a_ring_when_simplified():
+    plan = {"xy": numpy.array([(0, 0), (1, 0.5), (2, 0), (1, 0.4)], float),
+            "n": numpy.zeros((4, 2)), "d": numpy.zeros(4), "closed": True,
+            "k": numpy.array([1.0, 1.0])}
+    assert len(COAST._coords(plan)) >= 4
+
+
+def test_river_stays_as_osm_has_it_and_the_lake_beside_it_moves():
+    # the round lake 40 m too small, and a river polygon (fixed) running
+    # into it from the east, its mouth overlapping the lake
+    kx = GEO.lon_to_m(LAT + 0.5)
+    lake = geometry.Polygon(_circle(R_LAKE - 40))
+    river = geometry.box(CX + (R_LAKE - 100) / kx, CY - 30 / GEO.lat_to_m,
+                         CX + 3000 / kx, CY + 30 / GEO.lat_to_m)
+    ([out], info) = COAST.snap_water([geometry.MultiPolygon([lake, river])],
+                                     _radial_dem(), LAT, fixed=[river])
+    (new_lake, new_river) = out.geoms
+    assert new_river.equals(river) and info["fixed"] == 1
+    r = _radii(new_lake.exterior)
+    assert numpy.median(r) == pytest.approx(R_LAKE, abs=8)
+
+
+def test_river_tags():
+    import O4_Vector_Map as VM
+    assert VM.is_river_water({"natural": "water", "water": "river"})
+    assert VM.is_river_water({"waterway": "riverbank"})
+    assert VM.is_river_water({"waterway": "dock"})
+    assert not VM.is_river_water({"natural": "water", "water": "lake"})
+    assert not VM.is_river_water({"natural": "water"})
+
+
+def test_water_cache_keeps_the_water_subtag():
+    import O4_Geofabrik as GFB
+    assert "water" in GFB.TAGS_OF_INTEREST["water"]

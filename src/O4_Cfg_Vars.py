@@ -224,7 +224,7 @@ cfg_tile_vars = {
     "coast_snap_dem": {
         "type": bool,
         "default": False,
-        "hint": "North of 60 N (and in Alaska): move the OSM coastline onto ArcticDEM's shore where the shore is steep and clear (up to 100 m toward land, 20 m toward the sea; none near the tile's edges). OSM's coastline in much of Greenland is 12-44 m off, so land triangles show the photo's sea. Downloads the tile's ArcticDEM file once (#175).",
+        "hint": "North of 60 N (and in Alaska): move the OSM coastline and lake shores (not rivers) onto ArcticDEM's shore where the shore is steep and clear (up to 100 m toward land, 20 m toward the sea; none near the tile's edges). OSM's coastline in much of Greenland is 12-44 m off, so land triangles show the photo's sea. Downloads the tile's ArcticDEM file once (#175).",
     },
     "mesh_zl": {
         "type": int,
