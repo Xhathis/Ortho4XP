@@ -1531,12 +1531,14 @@ class Ortho4XP_Config(tk.Toplevel):
         # Using floats for both int and float since we're going to compare them
         if cfg_vars[var]["type"] == int or cfg_vars[var]["type"] == float:
             return float(value)
+        # a setting missing from the file falls back to the tab's value,
+        # which may already be typed (literal_eval takes strings only)
         if cfg_vars[var]["type"] == bool:
-            return ast.literal_eval(value)
+            return ast.literal_eval(value) if isinstance(value, str) else bool(value)
         if cfg_vars[var]["type"] == str:
             return str(value)
         if cfg_vars[var]["type"] == list:
-            return ast.literal_eval(value)
+            return ast.literal_eval(value) if isinstance(value, str) else list(value)
 
     def dict_to_cfg(self, file: str, cfg_dict: dict, backup=None) -> None:
         """
