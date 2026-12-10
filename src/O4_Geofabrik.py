@@ -1355,9 +1355,10 @@ def prepare_batch(wanted):
 # --- freshness of cached layers ------------------------------------------------------
 # The tags each cached layer keeps besides the queried ones; step 1
 # (Vector_Map) asks with the same. Water: intermittent and seasonal mark
-# water that is often dry, built as land (#151).
+# water that is often dry, built as land (#151); water (=river, =lake...)
+# keeps rivers out of the shore snap (#177).
 TAGS_OF_INTEREST = {"coastline": [], "airports": ["all"],
-                    "water": ["name", "intermittent", "seasonal"],
+                    "water": ["name", "intermittent", "seasonal", "water"],
                     "big_roads": ["bridge", "tunnel"],
                     "small_roads": ["bridge", "tunnel"]}
 
