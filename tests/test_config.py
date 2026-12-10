@@ -151,3 +151,14 @@ def test_write_keeps_only_zones_in_the_tile(tile):
     again = CFG.Tile(55, 12, os.path.dirname(tile.build_dir) + os.sep)
     assert again.read_from_config() == 1
     assert again.zone_list == [TILE_ZONE]
+
+
+def test_set_value_type_takes_typed_fallback_values():
+    # check_unsaved_changes passes the tab's typed value when a setting is
+    # missing from the tile config (a bool added later, #176)
+    f = CFG.Ortho4XP_Config.set_value_type
+    assert f(None, "coast_snap_dem", False) is False
+    assert f(None, "coast_snap_dem", "True") is True
+    assert f(None, "zone_list", []) == []
+    assert f(None, "zone_list", "[]") == []
+    assert f(None, "mesh_zl", 19) == 19.0
