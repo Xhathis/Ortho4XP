@@ -221,6 +221,11 @@ cfg_tile_vars = {
         "default": True,
         "hint": "When set, all OSM geometries are checked for self-intersection and merged between themselves in case of overlapping, allowing (hopefully!) to go around most OSM errors. This is computationally expensive, especially in places where OSM road/water data is detailed, and this is the reason for this switch, but if you are not in a hurry it is probably wise leaving it always activated.",
     },
+    "coast_snap_dem": {
+        "type": bool,
+        "default": False,
+        "hint": "North of 60 N (and in Alaska): move the OSM coastline onto ArcticDEM's shore where the shore is steep and clear (up to 100 m toward land, 20 m toward the sea; none near the tile's edges). OSM's coastline in much of Greenland is 12-44 m off, so land triangles show the photo's sea. Downloads the tile's ArcticDEM file once (#175).",
+    },
     "mesh_zl": {
         "type": int,
         "default": 19,
@@ -465,6 +470,7 @@ list_vector_vars = [
     "min_area",
     "max_area",
     "clean_bad_geometries",
+    "coast_snap_dem",
     "mesh_zl",
 ]
 
