@@ -262,7 +262,11 @@ something.
   Deferred (the user, 2026-12-07): refresh them with
   `batches\fix159_retry_2026-12-07.txt` when DE is healthy again.
   FR stays out of overpass_servers.txt.
-- `dev` = `test` 55bef7e (2026-12-10), pushed: + #174 (the shore fade
+- `dev` = `test` (2026-12-10 evening), pushed: + #176 (coastline snap
+  to ArcticDEM, opt-in `coast_snap_dem`, see Open issues) and the
+  config-window fix 8e91613: 1053 tests, regression PASS, sims 15/15,
+  GUI smoke 11/11.
+- Before (55bef7e, 2026-12-10): + #174 (the shore fade
   continues across texture borders, from a 3x3 mosaic of the step 2.5
   mask blocks): 1038 tests, regression PASS (byte-identical), sims
   15/15 and GUI smoke 11/11 on 35eadc7 (same code). #174 acts only
@@ -352,8 +356,8 @@ something.
 ## Open issues
 
 - **#176 coastline snap to ArcticDEM** (fixes #175; opt-in tile
-  setting `coast_snap_dem`, default False): on test ebc4962
-  (2026-12-10), not dev. Checks: 1053 tests, pyflakes 0, regression
+  setting `coast_snap_dem`, default False): on dev and pushed
+  (2026-12-10; branch and worktree deleted). Checks: 1053 tests, pyflakes 0, regression
   PASS (byte-identical, default off), sims 15/15 on 2c16cc7, GUI smoke
   11/11 on ebc4962 (after the config-window fix 8e91613). Until the
   configs have a `coast_snap_dem` line, the GUI logs "Setting
