@@ -609,6 +609,18 @@ def include_roads(vector_map, tile, apt_array, apt_area):
 
 
 ################################################################################
+RIVER_WATER = {"river", "stream", "canal", "ditch", "drain", "rapids"}
+
+
+def is_river_water(tags):
+    """Flowing water (OSM water=river and the like, the older
+    waterway=riverbank) and docks: their shores stay as OSM has them in
+    the shore snap (#177). A braided river's channels and gravel bars give
+    the DEM no clear shore, and a dock's quays are walls."""
+    return (tags.get("water") in RIVER_WATER
+            or tags.get("waterway") in ("riverbank", "dock"))
+
+
 def is_intermittent_water(tags):
     """Water often dry (a pan, a seasonal lake, a dam that empties): OSM
     intermittent=yes or seasonal=* (#151). As water it was flat, with
@@ -889,9 +901,23 @@ def include_water(vector_map, tile):
         UI.vprint(1, f"    * {dropped} intermittent or seasonal water "
                   "area(s) left out (built as land).")
     UI.vprint(1, "    * Building water multipolygon.")
+    rivers = []
+
+    def large_lakes_noting_rivers(pol, osmid, dicosmtags):
+        # the filter sees every water polygon with its tags: the rivers
+        # are noted on the way (the decision is filter_large_lakes')
+        if is_river_water(dicosmtags.get(osmid, {})):
+            rivers.append(pol)
+        return filter_large_lakes(pol, osmid, dicosmtags)
+
     (water_area, sea_equiv_area) = OSM.OSM_to_MultiPolygon(
-        water_layer, tile.lat, tile.lon, filter_large_lakes
+        water_layer, tile.lat, tile.lon, large_lakes_noting_rivers
     )
+    if not (os.path.isfile(custom_water) or os.path.isdir(custom_water_dir)):
+        # OSM's lake shores onto ArcticDEM's (opt-in, #177); rivers, and
+        # custom water (the user's own), stay as they are
+        (water_area, sea_equiv_area) = COAST.apply_water(
+            [water_area, sea_equiv_area], tile, fixed=rivers)
     lake_candidates = []
     if not water_area.is_empty:
         UI.vprint(1, "      Cleaning it.")

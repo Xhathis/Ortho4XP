@@ -1,4 +1,5 @@
-"""Snap the OSM coastline to ArcticDEM's shore (#175, opt-in: coast_snap_dem).
+"""Snap the OSM coastline and water shores to ArcticDEM's shore (#175,
+opt-in: coast_snap_dem; lakes and rivers since #177).
 
 OSM's coastline in much of Greenland lies 12-44 m south of the real shore,
 and its shape is a coarse tracing: measured against ArcticDEM on steep
@@ -28,6 +29,14 @@ they fade to nothing within EDGE_M of the tile's edges: a neighbour tile
 meets the same coastline there. Where a moved line would cross itself (a
 loop at the inside of a bend) or another line, the moves fade to none
 around that place; a line still crossing keeps its OSM shape.
+
+Lakes (also the large ones masked like the sea) get the same treatment on
+all their rings, oriented with the water on the right. The water level is
+each profile's own, so it need not be the sea's; a lake narrower than
+about 2 x WATER_FROM_M gives no evidence (the profile reaches the far
+shore) and only the smoothing acts on it. Rivers and docks stay as OSM
+has them (a braided river's channels and bars give no clear shore, a
+dock's quays are walls); lakes' moves fade where they would cross them.
 """
 import math
 import os
@@ -63,6 +72,7 @@ EDGE_M = 300.0        # fade to no move within this distance of the tile edge
 PRE_SIGMA_M = 40.0    # smoothing of OSM's line itself (its raster staircase)
 MIN_SMOOTH_M = 300.0  # lines shorter than this (islets) are not smoothed
 SIMPLIFY_M = 2.0      # drop points within this of the line through their neighbours
+FIXED_SHARE = 0.5     # a water polygon this much covered by rivers stays put
 CLEAR_M = 50.0        # no move this close to a place where a moved line crosses
 FADE_M = 100.0        # then a fade back to the full move over this
 
@@ -245,9 +255,12 @@ def _coords(plan, damp=None, simplify=True):
     if plan["closed"]:
         new = numpy.concatenate([new, new[:1]])
     if simplify and len(new) > 2:
-        # the densified points a straight stretch does not need
-        new = numpy.asarray(geometry.LineString(new).simplify(
-            SIMPLIFY_M, preserve_topology=False).coords)
+        # the densified points a straight stretch does not need; topology
+        # kept (no new self-crossing), and a small ring stays a ring
+        simple = numpy.asarray(geometry.LineString(new).simplify(
+            SIMPLIFY_M, preserve_topology=True).coords)
+        if len(simple) >= (4 if plan["closed"] else 2):
+            new = simple
     new = new / plan["k"]
     if not plan["closed"]:
         # bit for bit, so that the line still meets its neighbour
@@ -305,25 +318,27 @@ def _crossings(coords):
     return bad
 
 
-def snap_coastline(coastline, sample, lat):
-    """The coastline (a MultiLineString in tile coordinates) snapped to the
-    DEM's shore, and a summary dict. Where a moved line crosses itself or
-    another line, the moves fade to none around the place (CLEAR_M, then
-    over FADE_M), a few times; a line still crossing keeps its OSM shape."""
-    merged = ops.linemerge(coastline) if len(coastline.geoms) > 1 else coastline
-    lines = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
-    plans = [_plan(numpy.asarray(l.coords), sample, lat)
-             if len(l.coords) >= 2 else None for l in lines]
+def _snap_lines(lines, sample, lat, fixed=()):
+    """Snap point arrays (tile coordinates; closed when the first point is
+    repeated at the end) together: per line its new points, or None where
+    it stays as it is, and a summary dict. Where a moved line crosses
+    itself or another one, the moves fade to none around the place
+    (CLEAR_M, then over FADE_M), a few times; a line still crossing keeps
+    its shape. Lines whose index is in fixed do not move (their crossings
+    with moved lines count)."""
+    plans = [_plan(l, sample, lat) if len(l) >= 2 and k not in fixed else None
+             for (k, l) in enumerate(lines)]
     damp = [None if p is None else numpy.ones(len(p["d"])) for p in plans]
     moving = [p is not None and (p["smoothed"] or (numpy.abs(p["d"]) >= 0.5).any())
               for p in plans]
 
     def current(scale=1.0, simplify=False):
         # unsimplified, so that crossing indices are the plan's points
-        return [_coords(p, w * scale, simplify) if m else numpy.asarray(l.coords)
+        return [_coords(p, w * scale, simplify) if m else l
                 for (l, p, w, m) in zip(lines, plans, damp, moving)]
 
-    # crossings OSM has itself (same densified points, unmoved) are not ours
+    # crossings the input has itself (same densified points, unmoved) are
+    # not ours
     original_bad = _crossings(current(0.0))
     damped = 0
     for _ in range(6):
@@ -348,25 +363,138 @@ def snap_coastline(coastline, sample, lat):
         if moving[k] and not v <= original_bad.get(k, set()):
             moving[k] = False
             reverted += 1
-    new_lines, moved, placed, points = [], [], 0, 0
-    for (l, p, w, m, c) in zip(lines, plans, damp, moving,
-                               current(simplify=True)):
+    out, moved, placed, points = [], [], 0, 0
+    for (p, w, m, c) in zip(plans, damp, moving, current(simplify=True)):
         if p is not None:
             placed += p["found"]
             points += len(p["d"])
+        out.append(c if m else None)
         if m:
-            new_lines.append(geometry.LineString(c))
             moved.append(p["d"] * w)
-        else:
-            # nothing to move: the line stays exactly as OSM has it
-            new_lines.append(l)
     d = numpy.concatenate(moved) if moved else numpy.zeros(0)
     big = numpy.abs(d) >= 5
     info = {"lines": len(lines), "points": points, "placed": placed,
             "moved_5m": int(big.sum()),
             "median_move": float(numpy.median(d[big])) if big.any() else 0.0,
             "damped": damped, "reverted": reverted}
-    return geometry.MultiLineString(new_lines), info
+    return out, info
+
+
+def snap_coastline(coastline, sample, lat):
+    """The coastline (a MultiLineString in tile coordinates, sea on the
+    right) snapped to the DEM's shore, and a summary dict."""
+    merged = ops.linemerge(coastline) if len(coastline.geoms) > 1 else coastline
+    lines = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
+    (new, info) = _snap_lines([numpy.asarray(l.coords) for l in lines],
+                              sample, lat)
+    # a line with nothing to move stays exactly as OSM has it
+    return geometry.MultiLineString(
+        [l if c is None else geometry.LineString(c)
+         for (l, c) in zip(lines, new)]), info
+
+
+def _polygons(geom):
+    if geom.is_empty:
+        return []
+    return list(geom.geoms) if hasattr(geom, "geoms") else [geom]
+
+
+def snap_water(areas, sample, lat, fixed=()):
+    """Water areas (Polygons or MultiPolygons in tile coordinates) snapped
+    to the DEM's shore, in the same order, and a summary dict. All their
+    rings are snapped together (crossings between them count); a polygon
+    the moves would make invalid keeps its shape, and so does one mostly
+    covered by the polygons in fixed (rivers)."""
+    import shapely
+    from shapely.geometry.polygon import orient
+    pols = [[orient(p, sign=-1.0) for p in _polygons(a)] for a in areas]
+    still = set()
+    fixed = [f for f in fixed if not f.is_empty and f.area > 0]
+    if fixed:
+        tree = shapely.STRtree(fixed)
+        for (i, ps) in enumerate(pols):
+            for (j, p) in enumerate(ps):
+                near = tree.query(p, predicate="intersects")
+                if len(near) and sum(p.intersection(fixed[n]).area for n in near) \
+                        >= FIXED_SHARE * p.area:
+                    still.add((i, j))
+    # outer rings clockwise, islands counter-clockwise: the water on the
+    # right of every ring, as the sea is of the coastline
+    rings, owner = [], []
+    for (i, ps) in enumerate(pols):
+        for (j, p) in enumerate(ps):
+            for r in [p.exterior] + list(p.interiors):
+                rings.append(numpy.asarray(r.coords)[:, :2])
+                owner.append((i, j))
+    (new, info) = _snap_lines(rings, sample, lat,
+                              {k for (k, o) in enumerate(owner) if o in still})
+    info["invalid"] = 0
+    info["fixed"] = len(still)
+    out = []
+    k = 0
+    for (i, ps) in enumerate(pols):
+        kept = []
+        for (j, p) in enumerate(ps):
+            n = 1 + len(p.interiors)
+            parts = new[k:k + n]
+            k += n
+            if all(c is None for c in parts):
+                kept.append(p)
+                continue
+            cand = _valid_polygon(p, parts)
+            if cand is None:
+                kept.append(p)
+                info["invalid"] += 1
+            else:
+                kept.append(cand)
+        out.append(_like(areas[i], kept))
+    return out, info
+
+
+def _valid_polygon(p, parts):
+    """The polygon p with its moved rings (parts: None where a ring did not
+    move), or None if no valid one: rings that make it invalid (an island
+    touching the shore in OSM crosses it once moved) get their OSM shape
+    back, a few rounds."""
+    old = [numpy.asarray(r.coords)[:, :2] for r in [p.exterior] + list(p.interiors)]
+    parts = list(parts)
+    for _ in range(4):
+        rr = [o if c is None else c for (o, c) in zip(old, parts)]
+        if all(len(r) >= 4 for r in rr):
+            cand = geometry.Polygon(rr[0], rr[1:])
+            if cand.is_valid and not cand.is_empty:
+                return cand
+        if all(c is None for c in parts):
+            return None
+        rings = [geometry.LinearRing(r) if len(r) >= 4 else None for r in rr]
+        bad = {i for (i, c) in enumerate(parts) if c is not None
+               and (rings[i] is None or not rings[i].is_simple)}
+        moved = [i for (i, c) in enumerate(parts) if c is not None and i not in bad]
+        for i in moved:
+            for (j, r) in enumerate(rings):
+                if j == i or r is None or j in bad or not rings[i].intersects(r):
+                    continue
+                # of two clashing rings one goes back: the moved one, or
+                # the smaller one (an island before the lake's shore)
+                if parts[j] is not None and j not in bad and r.length < rings[i].length:
+                    bad.add(j)
+                else:
+                    bad.add(i)
+                    break
+        if not bad:
+            # invalid in some other way: all rings back
+            bad = {i for (i, c) in enumerate(parts) if c is not None}
+        for i in bad:
+            parts[i] = None
+    return None
+
+
+def _like(area, pols):
+    if area.is_empty:
+        return area
+    if area.geom_type == "Polygon" and len(pols) == 1:
+        return pols[0]
+    return geometry.MultiPolygon(pols)
 
 
 ################################################################################
@@ -382,6 +510,21 @@ def arcticdem_file(tile):
     return ARCTIC.tile_file(tile.lat, tile.lon)
 
 
+_SAMPLER = {}
+
+
+def _tile_sampler(tile):
+    """The tile's ArcticDEM sampler, read once for the sea and the lakes
+    (None without ArcticDEM)."""
+    key = (tile.lat, tile.lon)
+    if key not in _SAMPLER:
+        _SAMPLER.clear()
+        path = arcticdem_file(tile)
+        _SAMPLER[key] = (None if path is None
+                         else dem_sampler(path, tile.lat, tile.lon))
+    return _SAMPLER[key]
+
+
 def apply(coastline, tile):
     """include_sea's hook: the coastline snapped when the tile asks for it
     and ArcticDEM covers it; else the coastline as it is."""
@@ -390,14 +533,33 @@ def apply(coastline, tile):
     if not has_gdal:
         UI.lvprint(1, "    NOTE: coast_snap_dem needs Gdal, coastline kept.")
         return coastline
-    path = arcticdem_file(tile)
-    if path is None:
+    sample = _tile_sampler(tile)
+    if sample is None:
         UI.vprint(1, "    * No ArcticDEM for this tile, coastline kept as OSM has it.")
         return coastline
-    (snapped, info) = snap_coastline(coastline, dem_sampler(path, tile.lat, tile.lon),
-                                     tile.lat)
+    (snapped, info) = snap_coastline(coastline, sample, tile.lat)
     UI.vprint(1, "    * Coastline snapped to ArcticDEM: {placed} of {points} points "
               "placed by it, {moved_5m} moved 5 m or more (median {median_move:+.0f} m, "
               "- toward land), {damped} crossing fix(es), {reverted} line(s) kept as "
               "OSM has them.".format(**info))
+    return snapped
+
+
+def apply_water(areas, tile, fixed=()):
+    """include_water's hook: the water areas (list) snapped when the tile
+    asks for it and ArcticDEM covers it; else as they are. Polygons mostly
+    covered by those in fixed (rivers) stay as they are."""
+    if (not getattr(tile, "coast_snap_dem", False) or not has_gdal
+            or all(a.is_empty for a in areas)):
+        return areas
+    sample = _tile_sampler(tile)
+    if sample is None:
+        UI.vprint(1, "    * No ArcticDEM for this tile, water kept as OSM has it.")
+        return areas
+    (snapped, info) = snap_water(areas, sample, tile.lat, fixed)
+    UI.vprint(1, "    * Lake shores snapped to ArcticDEM: {placed} of {points} points "
+              "placed by it, {moved_5m} moved 5 m or more (median {median_move:+.0f} m, "
+              "- toward land), {damped} crossing fix(es), {reverted} ring(s) and "
+              "{invalid} polygon(s) kept as OSM has them; {fixed} river or dock "
+              "polygon(s) left as they are.".format(**info))
     return snapped
