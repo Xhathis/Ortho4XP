@@ -17,6 +17,7 @@ import O4_Geo_Utils as GEO
 import O4_Airport_Utils as APT
 import O4_Overlay_Utils as OVL
 import O4_XP_Airports as XPAPT
+import O4_Coast_Snap as COAST
 
 good_imagery_list = ()
 
@@ -666,6 +667,10 @@ def include_sea(vector_map, tile):
         ):
             return 0
     coastline = OSM.OSM_to_MultiLineString(sea_layer, tile.lat, tile.lon)
+    if not custom_source:
+        # OSM's coastline onto ArcticDEM's shore (opt-in, #175); a custom
+        # coastline is the user's own and stays as it is
+        coastline = COAST.apply(coastline, tile)
     if not coastline.is_empty:
         # 1) encoding the coastline
         UI.vprint(1, "    * Encoding coastline.")
