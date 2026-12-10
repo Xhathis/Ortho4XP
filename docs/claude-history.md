@@ -3078,6 +3078,62 @@ fix/enlarged-imagery before its edge rule. Report
   from 10.7% to 3.6% (the rest is glint and whitecaps in the photo);
   masked|plain borders were already within 12 of the X-Plane map on
   98.1% of samples. fade_only_mask added no texture there.
+- **#175 dark patches along cliffs** (2026-12-09, BGBW): cause found
+  2026-12-10. OSM's coastline (the mesh's sea/land edge) lies out on
+  the water, often as a staircase traced from a raster (50-100 m
+  steps), so land triangles between it and the real shore show the
+  photo's sea with no X-Plane water: dark, no glint or waves. The
+  earlier ideas (texture-border fade like #174, DEM masks, opaque
+  _sea DDS) were ruled out. Survey (`G:\Ortho4XP_tests\coast175\
+  coast_dsf.py`, profiles across the DSF's water edge against
+  ArcticDEM, steep shores only: rise > 60 m and 10 m within 30 m
+  inland; results in `SURVEY.md`): best constant shift 43.5 m at
+  Thule (+76-069, 40% of steep shore > 30 m out on the water), 26.8
+  Ilulissat, 24.1 BGBW, 22.3 Sisimiut, 12.1 +60-045; 2-8 m in
+  Iceland, Norway, Faroes, Alaska, Nuuk, Tasiilaq. A constant or local
+  shift does not fix it (BGBW 11% -> 6.8% at best): the shape is
+  wrong. The photo classifier tried first (`coast_offsets.py`) was
+  unreliable on shadows and ice. Known method limits: beaches and
+  quays (the 2 m line climbs inland), high cliffs (ArcticDEM smears
+  them seaward). Fixed by #176.
+- **#176 coastline snap to ArcticDEM** (`fix/coast-snap` from dev
+  b50f1c4, commit e4831d7, on test 2c16cc7 2026-12-10). New module
+  `O4_Coast_Snap`, called in `O4_Vector_Map.include_sea` after the
+  coastline is read (not for a custom coastline), when the tile
+  setting `coast_snap_dem` is True (default False) and ArcticDEM covers
+  the tile (`O4_ArcticDEM.ensure`, #172). Lines are merged, densified
+  to 25 m, smoothed along their length (Gaussian 40 m; open lines'
+  ends and the tile edges stay put, 300 m fade), then each point gets
+  a profile along its sea normal (OSM: sea on the right), -250..+200 m
+  at 2 m. `shore_step` finds the shore as a step: water level = median
+  at s >= 100 m with std < 1.5 m, land 2 m above it, move within
+  -100..+20 m, misfit < 0.1, and 10 m rise within 30 m inland (steep
+  shores only). The moves are smoothed (Gaussian 50 m) and shrink
+  where less than 2 points of evidence are near. Where a moved line
+  crosses itself or another one (not at shared ends, not where OSM
+  crossed already), the moves fade to none within 50 m and back over
+  100 m, up to 6 rounds; a line still crossing keeps its OSM shape.
+  Output simplified to 2 m. Log line "Coastline snapped to ArcticDEM:
+  ...". 14 tests (1052 on test), pyflakes 0, regression `coastsnap3`
+  PASS (byte-identical). Lab build of +61-046 in `lab174` (cfg copy
+  with coast_snap_dem=True, ~10 min, snap 2.4 s): 8,467 of 18,016
+  points placed by the DEM, 3 crossing fades, 0 lines reverted; steep
+  sea shore > 30 m out on the water 12.3% -> 1.2%, > 60 m 4.4% ->
+  0.7%, median |offset| 16 -> 6 m; lakes unchanged (sea only). Shore
+  land triangles steeper than 60 deg 6,454 -> 6,231 (`coast_walls.py`:
+  no new walls, though the mesh heights still come from the default
+  DEM). tile_lint ok (hub_max 21). The user viewed it in X-Plane
+  (2026-12-10): cliffs meet the water. Sample sheet
+  `coast175\before_after_+61-046.jpg`.
+  Checks: sims 15/15 on test 2c16cc7 (`sims_2c16cc7.log`). The first
+  GUI smoke run there raised ValueError in `check_unsaved_changes`:
+  for a setting missing from the tile config it falls back to the
+  tab's typed value, and `set_value_type` ran `ast.literal_eval` on a
+  bool (an old bug, first hit by a bool setting added later). Fixed in
+  8e91613 (fix/coast-snap, test ebc4962, 1 test, 1053): GUI smoke
+  11/11. Both runs appended "coast_snap_dem is missing from config"
+  lines to the user's Ortho4XP.log; they were cut off again and the
+  log's hash matches the one taken before.
 - Colour matching test c4 (2026-12-09, `G:\Ortho4XP_tests\colour\
   tools\colour_pack.py`, pack `colour\pack\zOrtho4XP_+58-066`, lab174
   DSF): per-zoom correction grids against GO2 ZL12. ZL18 airport cover
