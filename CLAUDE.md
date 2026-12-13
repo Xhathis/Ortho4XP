@@ -197,6 +197,10 @@ something.
   (#172, the file the snap needs anyway; backup
   `cfg_backups\2026-12-10_arcticdem_97_nuuk`): they get both at their
   next steps 1-3,
+  and new tile +60-049 (2026-12-13: never built, only a dangling
+  shortcut; config copied from +61-049 without its zones, so snap,
+  ArcticDEM, GO2 ZL16; list `batches\add_+60-049_2026-12-13.txt`;
+  1,740 tiles now),
   custom_dem = Best (#186; the user's OK, 2026-12-13) in 618 tile
   configs (117 Kartverket, 221 USGS, 280 ArcticDEM; list
   `batches\custom_dem_best_2026-12-13.txt`, backup
