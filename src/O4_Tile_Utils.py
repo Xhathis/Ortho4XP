@@ -10,6 +10,7 @@ import queue
 import threading
 import traceback
 import O4_UI_Utils as UI
+import O4_Colour_Field as CF
 import O4_File_Names as FNAMES
 import O4_Imagery_Utils as IMG
 import O4_Vector_Map as VMAP
@@ -55,6 +56,11 @@ def download_textures(
 ):
     # failed: list that receives the attributes of textures which could not
     # be downloaded after max_attempts (build_tile won't activate the DSF).
+    # With colour_field each conversion compares its texture with the
+    # neighbour textures' JPGs (#180): the conversions then wait until every
+    # download is done, so that all of the tile's neighbours are on disk
+    # (and the result does not depend on which download finished first).
+    held = [] if IMG.colour_field else None
     worker_count = max(1, workers or max_download_slots)
     UI.vprint(1, f"-> Opening download queue with {worker_count} worker(s).")
 
@@ -119,7 +125,11 @@ def download_textures(
             )
 
         if ok:
-            convert_queue.put((tile, *attrs))
+            if held is not None:
+                with progress_lock:
+                    held.append((tile, *attrs))
+            else:
+                convert_queue.put((tile, *attrs))
 
         if UI.red_flag:
             interrupted = True
@@ -153,6 +163,8 @@ def download_textures(
         return 0
     if progress_state["done"]:
         UI.vprint(1, " *Download of textures completed.")
+    for item in held or ():
+        convert_queue.put(item)
     return 1
 
 ################################################################################
@@ -309,6 +321,15 @@ def build_tile(tile, white_retry_follows=False):
     IMG.no_data_imgs.pop(tile_coords, None)
     IMG.coarse_imgs.pop(tile_coords, None)
     IMG.fallback_imgs.pop(tile_coords, None)
+    IMG.downloaded_imgs.pop(tile_coords, None)
+    IMG.snow_free_imgs.pop(tile_coords, None)
+    IMG.snow_free_pieces.pop(tile_coords, None)
+    IMG.sharper_imgs.pop(tile_coords, None)
+    IMG.watermark_imgs.pop(tile_coords, None)
+    # set again by this step's DSF build, before any conversion (#181)
+    CF.inland_water.pop(tile_coords, None)
+    CF.all_water.pop(tile_coords, None)
+    CF.max_altitude.pop(tile_coords, None)
     dsf_result = {"ok": 0}
 
     def _build_dsf():
@@ -368,11 +389,20 @@ def build_tile(tile, white_retry_follows=False):
                 UI.vprint(1, "DDS conversion process interrupted.")
             elif dico_conv_progress["done"] >= 1:
                 UI.vprint(1, " *DDS conversion of textures completed.")
+    # also after a stop: the JPGs written so far are reused by the rerun
+    record_imagery(tile, tile_coords)
     if UI.red_flag:
         UI.exit_message_and_bottom_line()
         return 0
     _note_coarse_imagery(tile, IMG.coarse_imgs.get(tile_coords, {}))
     _note_fallback_imagery(tile, IMG.fallback_imgs.get(tile_coords, {}))
+    _note_snow_free_imagery(tile, IMG.snow_free_imgs.get(tile_coords, {}))
+    _note_snow_free_pieces(tile, IMG.snow_free_pieces.get(tile_coords, {}))
+    _note_sharper_imagery(tile, IMG.sharper_imgs.get(tile_coords, {}))
+    _note_watermarks(tile, IMG.watermark_imgs.pop(tile_coords, {}))
+    CF.inland_water.pop(tile_coords, None)  # up to ~100 MB for a large tile
+    CF.all_water.pop(tile_coords, None)
+    CF.max_altitude.pop(tile_coords, None)
     # Only activate a complete tile: a DSF that references missing textures
     # looks like a successful build but shows holes in X-Plane. Leaving it
     # inactive makes the tile count as failed (CLI exit 1, batch summary);
@@ -880,6 +910,78 @@ def white_only_no_data(white_imgs, no_data_imgs):
     return bool(white_imgs) and set(white_imgs) <= set(no_data_imgs)
 
 
+def imagery_entries(tile_coords):
+    """{texture: what its JPG holds besides the provider's own pieces at
+    the asked level} for the textures downloaded in this run (#185):
+    "fallback" [codes] (#117, #171), "coarse" lowest ZL (#116),
+    "snow_free" code (#178), "snow_pieces" {code: pieces} (#179),
+    "sharper" code (#189). A
+    downloaded texture without any of them maps to {}."""
+    entries = {}
+    for name in IMG.downloaded_imgs.get(tile_coords, ()):
+        e = {}
+        if name in IMG.fallback_imgs.get(tile_coords, {}):
+            e["fallback"] = list(IMG.fallback_imgs[tile_coords][name])
+        if name in IMG.coarse_imgs.get(tile_coords, {}):
+            e["coarse"] = IMG.coarse_imgs[tile_coords][name]
+        if name in IMG.snow_free_imgs.get(tile_coords, {}):
+            e["snow_free"] = IMG.snow_free_imgs[tile_coords][name]
+        if name in IMG.snow_free_pieces.get(tile_coords, {}):
+            e["snow_pieces"] = dict(IMG.snow_free_pieces[tile_coords][name])
+        if name in IMG.sharper_imgs.get(tile_coords, {}):
+            e["sharper"] = IMG.sharper_imgs[tile_coords][name]
+        entries[os.path.splitext(name)[0]] = e
+    return entries
+
+
+def merge_imagery_record(old, entries):
+    """The record after this run: a texture downloaded again gets its new
+    entry, or leaves the record if its JPG is all the provider's own now;
+    the others keep theirs (their JPG was reused)."""
+    textures = dict(old)
+    for (name, e) in entries.items():
+        if e:
+            textures[name] = e
+        else:
+            textures.pop(name, None)
+    return textures
+
+
+def record_imagery(tile, tile_coords):
+    """Update the tile's imagery record (FNAMES.imagery_record_file, #185):
+    the logs only counted the textures with fallback pieces, and those
+    pieces are kept in the JPG, so a provider change (Arc@ before Arc,
+    USGS) had to download whole tiles again. A write failure is only a
+    WARNING: the tile itself is fine."""
+    entries = imagery_entries(tile_coords)
+    if not entries:
+        return
+    path = FNAMES.imagery_record_file(tile.build_dir, tile.lat, tile.lon)
+    old = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = dict(json.load(f).get("textures", {}))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, AttributeError, TypeError):
+        UI.lvprint(1, "WARNING: unreadable imagery record", path,
+                   "- it is written again from this run's textures.")
+    textures = merge_imagery_record(old, entries)
+    tmp = FNAMES.temp_path_for(path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "textures": textures}, f, indent=1,
+                      sort_keys=True)
+        os.replace(tmp, path)
+    except OSError as e:
+        UI.lvprint(1, "WARNING: could not write the imagery record", path,
+                   "-", e)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def _note_coarse_imagery(tile, coarse):
     """One logged NOTE for the textures that had to be cut from a much
     lower zoom level ({file name: zoom level}, IMG.coarse_imgs, #116)."""
@@ -907,6 +1009,61 @@ def _note_fallback_imagery(tile, used):
         "has no image there at that zoom level, or only a lower one",
         "enlarged), e.g.",
         sorted(used)[0] + ".",
+    )
+
+
+def _note_snow_free_imagery(tile, used):
+    """One logged NOTE for the textures taken whole from another provider
+    for less snow ({file name: code}, IMG.snow_free_imgs, #178)."""
+    if not used:
+        return
+    codes = sorted(set(used.values()))
+    UI.lvprint(
+        0, "   NOTE:", len(used), "texture(s) of tile",
+        FNAMES.short_latlon(tile.lat, tile.lon), "were taken from",
+        ", ".join(codes), "for less snow (snow_free_imagery), e.g.",
+        sorted(used)[0] + ".",
+    )
+
+
+def _note_snow_free_pieces(tile, used):
+    """One logged NOTE for the snow blocks replaced inside textures
+    ({file name: {code: pieces}}, IMG.snow_free_pieces, #179)."""
+    if not used:
+        return
+    codes = sorted({c for d in used.values() for c in d})
+    pieces = sum(n for d in used.values() for n in d.values())
+    UI.lvprint(
+        0, "   NOTE:", pieces, "snowy piece(s) in", len(used),
+        "texture(s) of tile", FNAMES.short_latlon(tile.lat, tile.lon),
+        "were taken from", ", ".join(codes),
+        "(snow_free_imagery), e.g.", sorted(used)[0] + ".",
+    )
+
+
+def _note_sharper_imagery(tile, used):
+    """One logged NOTE for the textures taken whole from a sharper
+    provider ({file name: code}, IMG.sharper_imgs, #189)."""
+    if not used:
+        return
+    UI.lvprint(
+        0, "   NOTE:", len(used), "texture(s) of tile",
+        FNAMES.short_latlon(tile.lat, tile.lon), "were taken from",
+        ", ".join(sorted(set(used.values()))),
+        "(sharper on land, sharpest_imagery), e.g.", sorted(used)[0] + ".",
+    )
+
+
+def _note_watermarks(tile, marks):
+    """One logged NOTE for the Google marks removed from textures
+    ({file name: marks}, IMG.watermark_imgs, #182)."""
+    if not marks:
+        return
+    UI.lvprint(
+        0, "   NOTE:", sum(marks.values()), "Google watermark(s) in",
+        len(marks), "texture(s) of tile",
+        FNAMES.short_latlon(tile.lat, tile.lon),
+        "were removed (remove_watermarks), e.g.", sorted(marks)[0] + ".",
     )
 
 

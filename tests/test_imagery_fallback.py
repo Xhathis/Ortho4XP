@@ -164,3 +164,99 @@ def test_setting():
     assert var["module"] == "IMG" and var["type"] is list
     assert var["default"] == ["Arc", "BI"] == IMG.imagery_fallback
     assert "imagery_fallback" in CFGV.list_app_vars
+
+
+# #184: a regional fallback (USGS) only inside its fallback_area
+
+def test_fallback_area_outside_skipped(servers, monkeypatch):
+    (has, asked, colour) = servers
+    has["T"] = 13
+    # piece (100, 100) at ZL15 lies near 179 W, 85 N
+    IMG.providers_dict["A"]["fallback_area"] = "-129,51,-60,72"
+    (ok, px, report) = piece()
+    assert ok and px == colour["B"]
+    assert ("A", 15) not in asked
+
+
+def test_fallback_area_inside_used(servers, monkeypatch):
+    (has, asked, colour) = servers
+    has["T"] = 13
+    IMG.providers_dict["A"]["fallback_area"] = "10,0,20,10;-180,80,-170,86"
+    (ok, px, report) = piece()
+    assert ok and px == colour["A"]
+
+
+def test_fallback_covers_alaska_boxes():
+    usgs = {"fallback_area": "-180,51,-129,72;172,51,180,54"}
+    z = 10
+    n = 2 ** z
+
+    def tile_of(lon, lat):
+        import math
+        x = (lon + 180) / 360 * n
+        y = (1 - math.log(math.tan(math.radians(lat))
+                          + 1 / math.cos(math.radians(lat))) / math.pi) / 2 * n
+        return (x, y)
+    assert IMG.fallback_covers(usgs, *tile_of(-149.9, 61.2), z)   # Anchorage
+    assert IMG.fallback_covers(usgs, *tile_of(173.2, 52.9), z)    # Attu
+    assert not IMG.fallback_covers(usgs, *tile_of(-123.1, 49.3), z)  # BC
+    assert not IMG.fallback_covers(usgs, *tile_of(14.0, 66.4), z)
+    # no area: everywhere; a broken box is ignored
+    assert IMG.fallback_covers({}, *tile_of(14.0, 66.4), z)
+    assert not IMG.fallback_covers({"fallback_area": "x"},
+                                   *tile_of(14.0, 66.4), z)
+
+
+# #188: a WMS provider in EPSG:3857 (Greenland's GL) as a fallback
+
+def _wms(monkeypatch, answer):
+    """Provider A becomes a WMS; its answers come from answer(bbox)."""
+    IMG.providers_dict["A"] = {"code": "A", "request_type": "wms",
+                               "epsg_code": "3857", "wms_version": "1.1.1",
+                               "url_prefix": "http://A/wms?", "layers": "x",
+                               "image_type": "jpeg"}
+    boxes = []
+
+    def get_wms_image(bbox, width, height, provider, session, report=None):
+        boxes.append((tuple(bbox), width, height))
+        return (1, answer(width, height))
+    monkeypatch.setattr(IMG, "get_wms_image", get_wms_image)
+    return boxes
+
+
+def test_wms_fallback_used(servers, monkeypatch):
+    (has, asked, colour) = servers
+    has["T"] = 13
+    boxes = _wms(monkeypatch, lambda w, h: Image.new("RGB", (w, h), (0, 77, 0)))
+    (ok, px, report) = piece()
+    assert ok and px == (0, 77, 0)
+    assert report.fallbacks == {"A"}
+    ((xmin, ymax, xmax, ymin), w, h) = boxes[0]
+    assert (w, h) == (256, 256) and xmin < xmax and ymin < ymax
+    # the piece's own box: 1/2^15 of the web mercator world wide
+    assert xmax - xmin == pytest.approx(2 * 20037508.34 / 2 ** 15, rel=1e-6)
+
+
+def test_wms_fallback_blank_is_no_data(servers, monkeypatch):
+    (has, asked, colour) = servers
+    has["T"] = 13
+    _wms(monkeypatch, lambda w, h: Image.new("RGB", (w, h), (255, 255, 255)))
+    (ok, px, report) = piece()
+    assert ok and px == colour["B"]
+
+
+def test_wms_in_another_projection_skipped(servers, monkeypatch):
+    (has, asked, colour) = servers
+    has["T"] = 13
+    boxes = _wms(monkeypatch, lambda w, h: Image.new("RGB", (w, h), (0, 77, 0)))
+    IMG.providers_dict["A"]["epsg_code"] = "4326"
+    (ok, px, report) = piece()
+    assert px == colour["B"] and not boxes
+
+
+def test_blank_share():
+    im = Image.new("RGBA", (10, 10), (30, 40, 50, 255))
+    assert IMG.blank_share(im) == 0
+    im.paste((0, 0, 0, 0), (0, 0, 10, 5))
+    assert IMG.blank_share(im) == 0.5
+    assert IMG.blank_share(Image.new("RGB", (4, 4), (0, 0, 0))) == 1

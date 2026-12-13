@@ -1,0 +1,214 @@
+"""Sea depth for the colour under XP12 water (#187).
+
+With XP12 water the colour of the texture under a sea triangle is the
+water's colour; #173 fades the photo's colour into X-Plane's own map
+colour over FADE_M (300 m) from the shore, so masked and plain water
+triangles meet in one colour. But where the sea is shallow the photo
+shows the bottom far beyond 300 m: sand banks, reefs, fjord sills, the
+Bahamas' turquoise. There X-Plane's flat colour replaced it.
+
+With sea_depth_fade on, the photo's colour also stays where the sea is
+shallower than DEPTH_PHOTO and fades to X-Plane's colour by DEPTH_XP
+(smoothstep), whatever the distance to the shore. Depth: NOAA ETOPO 2022
+15" (about 460 m; GEBCO in the open ocean, national surveys near the
+coasts), read per tile from NOAA's cloud-optimised files and kept as
+Elevation_data/<block>/<tile>_ETOPO.tif (a few hundred kB).
+
+A tile whose depth cannot be read gets #173's fade alone, for all its
+textures (the failure is remembered for the run and logged once), so the
+textures of one tile never mix both.
+
+ETOPO alone is not enough: over the Bahamas' banks, away from surveys, it
+is a smooth interpolated slope (+26-078: -8 to -324 m where the photo
+shows a bank a few metres deep). So the photo also says where its bottom
+shows (photo_weights): its water is lighter than X-Plane's deep colour
+(LIGHTER_L, smoothed over LIGHT_SIGMA_M) - the basis of satellite-derived
+bathymetry. Either kind of shallow keeps the photo, but only where its
+colour is a clear water's (CLEAR_SAT, GREEN_BLUE over COLOUR_SIGMA_M):
+saturated turquoise to green, which GO2's grey placeholder pieces, haze
+and its blue-violet deep water are not (the lab build of +26-078,
+2026-12-13, kept them on ETOPO's shallows).
+"""
+import math
+import os
+import threading
+
+import numpy
+
+import O4_File_Names as FNAMES
+import O4_UI_Utils as UI
+
+try:
+    from osgeo import gdal
+    gdal.UseExceptions()
+    has_gdal = True
+except ImportError:
+    has_gdal = False
+
+sea_depth_fade = False
+DEPTH_PHOTO = 10.0
+DEPTH_XP = 30.0
+ETOPO_URL = ("https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/"
+             "15s/15s_surface_elev_gtif/ETOPO_2022_v1_15s_{}_surface.tif")
+LIGHTER_L = (8.0, 20.0)   # photo lighter than X-Plane's water (luma):
+# not kept at the first, fully at the second
+LIGHT_SIGMA_M = 100.0     # its lightness smoothed over this (a bank, not
+# a wave crest)
+CLEAR_SAT = (0.2, 0.3)    # a clear water's saturation: none below, all above
+GREEN_BLUE = (-15.0, -5.0)  # and green - blue (turquoise to green, not
+# blue-violet)
+COLOUR_SIGMA_M = 25.0     # its colour smoothed over this (a wider blur
+# let a grey placeholder's border pass as turquoise)
+LUMA = numpy.array([0.299, 0.587, 0.114], numpy.float32)
+PX_PER_DEG = 240
+MARGIN_DEG = 0.25  # textures and their fade reach beyond the tile's edge
+
+_lock = threading.Lock()
+_grids = {}
+_failed = set()
+
+
+def tile_file(lat, lon):
+    return FNAMES.base_file_name(lat, lon) + "_ETOPO.tif"
+
+
+def etopo_name(lat, lon):
+    """The 15 x 15 degree ETOPO file holding the point (lat, lon), named
+    by its top left corner."""
+    top = 15 * math.floor(lat / 15) + 15
+    left = 15 * math.floor(lon / 15)
+    return "{}{:02d}{}{:03d}".format("N" if top >= 0 else "S", abs(top),
+                                     "E" if left >= 0 else "W", abs(left))
+
+
+def _bounds(lat, lon):
+    return (lon - MARGIN_DEG, lat - MARGIN_DEG,
+            lon + 1 + MARGIN_DEG, lat + 1 + MARGIN_DEG)
+
+
+def _sources(bounds):
+    names = set()
+    for y in (bounds[1], bounds[3] - 1e-9):
+        for x in (bounds[0], bounds[2] - 1e-9):
+            names.add(etopo_name(y, min(max(x, -180), 180 - 1e-9)))
+    return [ETOPO_URL.format(n) for n in sorted(names)]
+
+
+def make_tile(lat, lon):
+    """Write the tile's ETOPO extract; True if done."""
+    b = _bounds(lat, lon)
+    srcs = [u if os.path.isfile(u) else "/vsicurl/" + u for u in _sources(b)]
+    gdal.SetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+    vrt = gdal.BuildVRT("", srcs)
+    n = int(round((1 + 2 * MARGIN_DEG) * PX_PER_DEG))
+    path = tile_file(lat, lon)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = FNAMES.temp_path_for(path)
+    gdal.Warp(tmp, vrt, format="GTiff", outputBounds=b, width=n, height=n,
+              resampleAlg="bilinear", dstSRS="EPSG:4326",
+              outputType=gdal.GDT_Float32,
+              creationOptions=["COMPRESS=DEFLATE", "PREDICTOR=3"])
+    vrt = None
+    os.replace(tmp, path)
+    return True
+
+
+def _grid(lat, lon):
+    """(array, bounds) of the tile's elevations (m, the sea negative), or
+    None if they cannot be had."""
+    key = (lat, lon)
+    with _lock:
+        if key in _grids:
+            return _grids[key]
+        if key in _failed:
+            return None
+        try:
+            if not os.path.isfile(tile_file(lat, lon)):
+                if not has_gdal:
+                    raise RuntimeError("no Gdal")
+                make_tile(lat, lon)
+            a = gdal.Open(tile_file(lat, lon)).ReadAsArray().astype(
+                numpy.float32)
+        except (RuntimeError, OSError, ValueError, AttributeError) as e:
+            _failed.add(key)
+            UI.lvprint(1, "   WARNING: no sea depth for tile",
+                       FNAMES.short_latlon(lat, lon),
+                       f"({type(e).__name__}: {e}): its sea colour fades",
+                       "by the distance to the shore only.")
+            return None
+        _grids[key] = (a, _bounds(lat, lon))
+        return _grids[key]
+
+
+def _smooth(t):
+    t = numpy.clip(t, 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def _blur(rgb, sigma_px):
+    """rgb (n, n, 3) float, Gaussian blur of sigma_px (PIL, per band)."""
+    from PIL import Image, ImageFilter
+    if sigma_px < 0.5:
+        return rgb
+    bands = []
+    for c in range(3):
+        im = Image.fromarray(numpy.clip(rgb[..., c], 0, 255).astype(numpy.uint8))
+        bands.append(numpy.asarray(
+            im.filter(ImageFilter.GaussianBlur(sigma_px)), numpy.float32))
+    return numpy.stack(bands, axis=-1)
+
+
+def photo_weights(rgb, xp, metres_per_px):
+    """(lighter, clear), each (n, n) in 0..1, of a photo (rgb, (n, n, 3),
+    0-255) over X-Plane's water colours xp on the same grid: how far its
+    water is lighter than X-Plane's (its bottom shows), and how far its
+    colour is a clear water's."""
+    rgb = numpy.asarray(rgb, numpy.float32)
+    light = _blur(rgb, LIGHT_SIGMA_M / metres_per_px)
+    col = _blur(rgb, COLOUR_SIGMA_M / metres_per_px)
+    diff = light @ LUMA - numpy.asarray(xp, numpy.float32) @ LUMA
+    lighter = _smooth((diff - LIGHTER_L[0]) / (LIGHTER_L[1] - LIGHTER_L[0]))
+    (mx, mn) = (col.max(axis=-1), col.min(axis=-1))
+    sat = (mx - mn) / numpy.maximum(mx, 1.0)
+    clear = (_smooth((sat - CLEAR_SAT[0]) / (CLEAR_SAT[1] - CLEAR_SAT[0]))
+             * _smooth((col[..., 1] - col[..., 2] - GREEN_BLUE[0])
+                       / (GREEN_BLUE[1] - GREEN_BLUE[0])))
+    return (lighter.astype(numpy.float32), clear.astype(numpy.float32))
+
+
+def shallow_weights(depth_w, lighter, clear):
+    """Fade weights (0 photo, 1 X-Plane's colour) of the sea's shallows:
+    shallow by ETOPO (depth_w, or None) or by the photo (lighter), and of
+    a clear water's colour."""
+    keep = lighter if depth_w is None else numpy.maximum(lighter, 1 - depth_w)
+    return (1 - keep * clear).astype(numpy.float32)
+
+
+def depth_weights(tile_lat, tile_lon, lat, lon):
+    """Weights (len(lat) x len(lon), float32; 0 photo, 1 X-Plane's colour)
+    from the sea depth at those latitudes and longitudes, or None (the
+    setting off, or no depth for the tile)."""
+    depth = depths(tile_lat, tile_lon, lat, lon)
+    if depth is None:
+        return None
+    t = numpy.clip((depth - DEPTH_PHOTO) / (DEPTH_XP - DEPTH_PHOTO), 0, 1)
+    return (t * t * (3 - 2 * t)).astype(numpy.float32)
+
+
+def depths(tile_lat, tile_lon, lat, lon):
+    """ETOPO's depths (m, > 0 under the sea; len(lat) x len(lon)) at those
+    latitudes and longitudes, or None (the setting off, or no depth)."""
+    if not sea_depth_fade:
+        return None
+    g = _grid(tile_lat, tile_lon)
+    if g is None:
+        return None
+    (a, b) = g
+    (h, w) = a.shape
+    c = numpy.clip((lon - b[0]) / (b[2] - b[0]) * w - 0.5, 0, w - 1.000001)
+    r = numpy.clip((b[3] - lat) / (b[3] - b[1]) * h - 0.5, 0, h - 1.000001)
+    (c0, r0) = (c.astype(int), r.astype(int))
+    (fc, fr) = ((c - c0)[None, :], (r - r0)[:, None])
+    top = a[r0][:, c0] * (1 - fc) + a[r0][:, c0 + 1] * fc
+    bottom = a[r0 + 1][:, c0] * (1 - fc) + a[r0 + 1][:, c0 + 1] * fc
+    return -(top * (1 - fr) + bottom * fr)

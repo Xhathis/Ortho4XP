@@ -20,6 +20,7 @@ from PIL import Image
 import O4_UI_Utils as UI
 import O4_File_Names as FNAMES
 import O4_ArcticDEM as ARCTIC
+import O4_Best_DEM as BEST
 
 available_sources = (
     "View",
@@ -34,6 +35,9 @@ available_sources = (
     "ALOS 3W30 (from OpenTopography) - NOW REQUIRES MANUAL DOWNLOAD",
     "ArcticDEM",
     "ArcticDEM 10 m (PGC) - north of 60 N, Viewfinderpanoramas elsewhere",
+    "Best",
+    "Best per tile - lidar/IFSAR terrain (Norway, USA), ArcticDEM "
+    "(Greenland, Iceland), Viewfinderpanoramas elsewhere",
 )
 
 global_sources = ("View", "SRTM", "ALOS")
@@ -102,6 +106,8 @@ class DEM:
             local_sources = None
         if source == available_sources[available_sources.index("ArcticDEM") + 1]:
             source = self.arcticdem_or_view(info_only)
+        elif source == available_sources[available_sources.index("Best") + 1]:
+            source = self.best_or_view(info_only)
         if source in available_sources[1::2]:
             short_source = available_sources[
                 available_sources.index(source) - 1
@@ -244,6 +250,26 @@ class DEM:
         if info_only:
             return view
         raise DEMError("ArcticDEM could not be read for this tile")
+
+    def best_or_view(self, info_only):
+        """The source to read for Best (#186): its tile file, made now if
+        needed, or Viewfinder where no better model has data."""
+        view = available_sources[1]
+        hgt = FNAMES.elevation_data("View", self.lat, self.lon)
+        if not info_only and not os.path.isfile(hgt):
+            ensure_elevation("View", self.lat, self.lon)
+        state = BEST.ensure(self.lat, self.lon, hgt, info_only)
+        if state == BEST.OK:
+            return BEST.tile_file(self.lat, self.lon)
+        if state == BEST.NO_COVERAGE:
+            if not info_only:
+                UI.vprint(1, "    No better terrain model than",
+                          "Viewfinderpanoramas for tile",
+                          FNAMES.short_latlon(self.lat, self.lon) + ".")
+            return view
+        if info_only:
+            return view
+        raise DEMError("the Best terrain could not be made for this tile")
 
     def snapshot(self):
         """A copy of the elevation as it is now, to read with alt and

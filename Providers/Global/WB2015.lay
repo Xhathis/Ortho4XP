@@ -1,0 +1,8 @@
+# Esri World Imagery as it was on 2015-06-24 (Wayback release 11952). In the
+# 2026-12-12 evaluation (278 points) the best image at 32 points, after GO2
+# (113) and Arc@ (54): older captures are sometimes the sharpest. A
+# candidate of sharpest_imagery (#189).
+grid_type=webmercator
+url_template=https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/11952/{zoom}/{y}/{x}
+imagery_dir=grouped
+in_GUI=False

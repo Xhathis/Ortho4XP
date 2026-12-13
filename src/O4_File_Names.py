@@ -306,6 +306,15 @@ def tile_check_file(build_dir, lat, lon):
     )
 
 
+def imagery_record_file(build_dir, lat, lon):
+    """Which of the tile's textures have pieces from other providers or
+    lower levels (#185), so that a later provider change can refresh only
+    those."""
+    return os.path.join(
+        build_dir, "Ortho4XP_" + short_latlon(lat, lon) + "_imagery.json"
+    )
+
+
 def obj_file(til_x_left, til_y_top, zoomlevel, provider_code):
     return os.path.join(
         Geotiff_dir,

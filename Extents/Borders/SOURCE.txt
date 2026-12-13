@@ -1,0 +1,5 @@
+us_canada.geojson: the outlines of the USA and Canada from Natural Earth
+1:10m Admin 0 - Countries (public domain, naturalearthdata.com), simplified
+to 0.005 degree (about 500 m). Used by O4_Best_DEM (#186): USGS 3DEP and
+NRCan MRDEM each reach tens of kilometres into the other country (older or
+coarser data there); each is first inside its own country only.
