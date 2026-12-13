@@ -3225,6 +3225,98 @@ fix/enlarged-imagery before its edge rule. Report
 - Alps DEM sample (2026-12-09): the 33 Alpine HGTs are 0.5" sonny lidar
   files, 2.2 m from Bavarian DGM1; Copernicus GLO-30 is 21 m off there.
   Dropped.
+- **#176 and #177 on dev** (2026-12-13, dev 0ca651b with #178-#192;
+  #176 was on dev since 2026-12-10). Their CLAUDE.md entries moved here.
+  #176: opt-in `coast_snap_dem`, True in the 98 tile configs of
+  `batches\coast_snap_candidates_2026-12-10.txt` (+ Nuuk), which also
+  have custom_dem = ArcticDEM. The user viewed lab174 +61-046 on
+  2026-12-10: cliffs meet X-Plane's water, no dark patches. #177: lake
+  shores snapped with the same setting; every water cache is made again
+  from the store at its next step 1 (water=* subtag kept).
+- **#178-#192, imagery choice and texture fixes** (branch
+  `fix/snow-choice` from test 52e2b49, worktree deleted; commits
+  d714b11 (#186) and 4a3fdd2 (the rest), merged into test 0ca651b,
+  dev fast-forwarded and pushed 2026-12-13). Every setting defaults to
+  off, so a normal build's output is unchanged. Reports:
+  `G:\Ortho4XP_tests\morning_report_2026-12-13.md`,
+  `five_items_report_2026-12-13.md`.
+  - #178 `snow_free_imagery`: a texture with >= 8% snow is compared
+    with the imagery_fallback providers at the same ZL (a preview
+    each); one with clearly less snow gives the whole texture.
+    Glaciers stay white. Record per tile.
+  - #179 (same setting): blocks of snowy pieces GO2 mosaicked into
+    summer ground are taken from a fallback; shaded snow counts.
+    Night review of 2026-12-12/13 (lab178 +66+014): water and shaded
+    snow left out of the colour match (pink land at a lake), a piece
+    whose water differs > 10% stays GO2's (`other_water`, reservoir
+    beaches), the shade rule needs the fallback's white snow halved
+    (lilac snowfields): 63 of 359 textures changed (134 before). The
+    swaps happen at download time, so the JPGs on F: hold the result;
+    originals in `lab178\jpg_backup_shade`.
+  - #180 `colour_field` (O4_Colour_Field): colours drawn toward EOX's
+    cloudless Sentinel-2 mosaic at ~1/16 of the texture; snow, ice
+    and clouds keep theirs. One small download per texture.
+  - #181 `lake_fade`: inland water away from the shore (40 m kept,
+    faded over 200 m) takes the mosaic's water colour.
+  - #182 `remove_watermarks` (O4_Watermark): GO2's "(c) Google" in
+    each 256 px piece found and inverted out; ~2 s per texture; the
+    JPG on disk unchanged.
+  - #183 `lake_seams` (O4_Lake_Seams): straight capture seams on
+    inland water found (Hough, along the texture axes), the lake cut
+    into pieces along them and each piece levelled.
+  - #184: a fallback provider limited by `fallback_area` (USGS only in
+    Alaska); #188: WMS fallbacks in EPSG:3857 (Greenland GL, token in
+    the gitignored GL.lay, `GL.lay.example` committed). On the inland
+    ice white reads as blank: old behaviour there.
+  - #185: each texture's imagery choice recorded per tile
+    (FNAMES.imagery_record_file); grouped providers (Arc, Arc@, BI)
+    keyed by the tile, not the 10x10 block.
+  - #186 custom_dem "Best" (O4_Best_DEM): Kartverket NHM (Norway),
+    USGS 3DEP 1/3" (USA, IFSAR in Alaska), ArcticDEM (Greenland,
+    Iceland, Faroes, Svalbard, Jan Mayen), Viewfinder elsewhere. Each
+    national model first only inside its country (Natural Earth,
+    `Extents/Borders`); USGS dropped inside Canada and faded over 1 km
+    (+60-141 border 297 -> 24 m p99). MRDEM dropped (BC shore 30-150 m
+    inland), Copernicus GLO-30 not used (a surface model). Set
+    2026-12-13 (user's OK) in 618 tile configs (117 Kartverket, 221
+    USGS, 280 ArcticDEM; list `batches\custom_dem_best_2026-12-13.txt`,
+    backup `cfg_backups\2026-12-13_custom_dem_best`); the 98 snap
+    tiles keep ArcticDEM. ~45 GB on F:, made at each tile's next step
+    1; Kartverket ~4 min a tile, its WCS answered 503 once.
+  - #187 `sea_depth_fade` (O4_Sea_Depth): XP12 water keeps the photo
+    over shallow sea, by NOAA ETOPO 2022 (< 10 m, faded by 30 m) or by
+    the photo (lighter than X-Plane's colour and a clear water's
+    colour). Found: #173 alone fades the Bahamas' banks to deep blue
+    beyond 300 m; ETOPO is an interpolated slope over the banks.
+  - #189 `sharpest_imagery`, `sharpest_candidates` (Arc@, WB2015, BI;
+    `Providers\Global\WB2015.lay`): a texture soft on land (median
+    detail < 3.5) is compared on 6 land pieces; one 1.5x as sharp with
+    no more snow (1% allowance) replaces it. 190 cached textures: 7
+    clear wins, 1 snow case (allowance tightened from 3%).
+  - #190 snap to Best written and removed: outside Greenland OSM's
+    coast is right (`coast190\RESULT.md`); snap stays ArcticDEM-only.
+  - #191: no snow logic within 30 deg of the equator below 2,500 m
+    (Bahamas sand and surf read as snow).
+  - #192 `sea_seams` (O4_Sea_Seams): GO2 capture seams in the sea
+    (XP12 water shows the photo over shallows) levelled. Pipeline:
+    cloud/ice mask, `LS.find_seams` (STEP 5, MIN_M 120, LINES 120),
+    sign and shore tests, copies within COPY_M (72 m) of a stronger
+    seam merged into it (direction-aligned sign; two copies one cell
+    apart had doubled the steps), `continue_seams`, offsets by an
+    exact sine-transform solve of the grid Laplacian with the texture
+    border held at 0 (the earlier CG with a pull let a block's middle
+    sag and moved texture borders 5-10 levels), bilinear upsample,
+    `LS._ramp`. Lab +26-078 (Abaco) flown 3 times by the user: L
+    edges 15-26 -> 3-8 levels left, texture borders 0.2-1.1. Left: the
+    L's hazy foot stays flat (half the seabed detail; GO2 ZL18 has
+    the same capture, Arc/BI cloud). A contrast-restore pass (detail
+    ratio across seams solved as a log-gain field) was tried and
+    removed: the ratio is too noisy (foot +6%). Land capture seams
+    are not handled.
+  - Checks on the final code (2026-12-13): 1221 tests, pyflakes 0,
+    regression PASS (byte-identical), sims 15/15
+    (`sims_52e2b49`, overlay), GUI smoke 11/11 (user files
+    hash-identical); #186 commit alone: 1082 tests.
 
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 

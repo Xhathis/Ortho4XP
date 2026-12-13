@@ -85,17 +85,18 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #178). An open one is listed under
+- New issues are numbered on (next: #193). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   1063 tests on test with #177). `tests/conftest.py` switches to an empty
-   temp folder before any O4 module is imported, so tests never touch the
-   user's data. Run them before every commit; add a test before changing
-   a pure function; new tests should fail on dev where testable.
+   1221 tests on dev 0ca651b with #192). `tests/conftest.py` switches
+   to an empty temp folder before any O4 module is imported, so tests
+   never touch the user's data. Run them before every commit; add a test
+   before changing a pure function; new tests should fail on dev where
+   testable.
 2. **pyflakes:** `venv\Scripts\python.exe -m pyflakes Ortho4XP.py
    check_osm_cache.py prepare_osm_extracts.py src/O4_*.py tests/*.py` must
    stay at 0 findings.
@@ -196,6 +197,11 @@ something.
   (#172, the file the snap needs anyway; backup
   `cfg_backups\2026-12-10_arcticdem_97_nuuk`): they get both at their
   next steps 1-3,
+  custom_dem = Best (#186; the user's OK, 2026-12-13) in 618 tile
+  configs (117 Kartverket, 221 USGS, 280 ArcticDEM; list
+  `batches\custom_dem_best_2026-12-13.txt`, backup
+  `cfg_backups\2026-12-13_custom_dem_best`; ~45 GB more on F:, each
+  tile's model made at its next step 1),
   limit_tris 15 (since 2026-11-27; 40 made X-Plane hang loading 650 MB
   DSFs), max_levelled_segs 300000 (since 2026-11-27), mesh_zl 18,
   min_angle 10, mask_zl 16, road_level 5, airport cover ZL18 for all
@@ -256,7 +262,18 @@ something.
   deleted in the 2026-11-25 and 2026-12-07 cleanups (the next build of
   a tile writes a new one).
 
-## Current state (2026-12-07)
+## Current state (2026-12-13)
+
+- `dev` = `test` = 0ca651b (2026-12-13), pushed: + #177 (lake shores
+  snapped) and #178-#192 (imagery choice and texture fixes, all
+  opt-in settings, default off: snow_free_imagery, sharpest_imagery,
+  colour_field, lake_fade, lake_seams, sea_seams, sea_depth_fade,
+  remove_watermarks; custom_dem Best; WMS and area-limited fallbacks;
+  details in the history). Checks: 1221 tests, pyflakes 0, regression
+  PASS (byte-identical), sims 15/15, GUI smoke 11/11. Lab tiles in
+  `G:\Ortho4XP_tests\lab178` (detached 52e2b49 with the snow-choice
+  src copied in, own cfg, cleaning_level 1): +66+014 (snow, #179) and
+  +26-078 (Abaco: #187, #192), flown by the user.
 
 - Full rebuild of all 1,739 tiles finished 2026-12-07 07:22 (lint
   census 0 flagged, `lint_census_2026-12-07.jsonl`). Phase 1 of the
@@ -372,31 +389,23 @@ something.
   list). Texture only, like #173: the colour under the water from a
   depth grid instead of a flat fade; reaches built tiles through a
   texture refresh like `refresh_xp_water.py`, no steps 1-2. The other
-  phase 4 ideas are not started.
-
-- **#177 lake shores snapped too** (same setting; rivers, canals and
-  docks stay as OSM has them): on test 7aa0dd1 (2026-12-10), not dev.
-  The water cache keeps the water=* subtag: every water cache is made
-  again from the store at the next step 1; new regression baseline
-  7aa0dd1_frozen (output unchanged). Checks: 1063 tests, pyflakes 0,
-  regression PASS, sims 15/15 and GUI smoke 11/11 on 7aa0dd1. Lab
-  builds in lab174 with everything on (snap, lakes, ArcticDEM mesh):
-  +61-046 and +63-068 (Iqaluit), lint ok; details in the history.
-- **#176 coastline snap to ArcticDEM** (fixes #175; opt-in tile
-  setting `coast_snap_dem`, default False): on dev and pushed
-  (2026-12-10; branch and worktree deleted). Checks: 1053 tests, pyflakes 0, regression
-  PASS (byte-identical, default off), sims 15/15 on 2c16cc7, GUI smoke
-  11/11 on ebc4962 (after the config-window fix 8e91613). Until the
-  configs have a `coast_snap_dem` line, the GUI logs "Setting
-  coast_snap_dem is missing from config" to Ortho4XP.log at its
-  unsaved-changes check (a GUI smoke run adds 2 lines: remove them
-  and re-check the hash). The user viewed the lab174 +61-046 build (2026-12-10):
-  cliffs meet X-Plane's water, no dark patches. Not decided: which
-  tiles get `coast_snap_dem=True` (740 tile configs in the Greenland
-  box; survey of 13 tiles in `G:\Ortho4XP_tests\coast175\SURVEY.md`:
-  large offsets at Thule, Ilulissat, BGBW, Sisimiut, the south tip;
-  small in Iceland, Norway, Faroes, Alaska). A tile gets it only
-  through steps 1-3. Needs ArcticDEM coverage (#172, north of ~60 N).
+  phase 4 ideas are not started. #187 (sea_depth_fade) is a first
+  step: it keeps the photo over shallows instead of the flat fade.
+- **Not decided: which new settings go on for the rebuild** (global
+  cfg and tile configs; a tile gets them only at its next step 3, or
+  steps 1-3 for the DEM). Proposed in
+  `G:\Ortho4XP_tests\five_items_report_2026-12-13.md`:
+  sea_depth_fade=True, sharpest_imagery=True with
+  sharpest_candidates ['Arc@', 'WB2015', 'BI'], imagery_fallback
+  ['USGS', 'Arc@', 'Arc', 'BI', 'GL']; also snow_free_imagery,
+  colour_field, lake_fade, lake_seams, sea_seams, remove_watermarks.
+  Still open from the 12-13 morning report: the lake-fade pale rims
+  around delta islands (needs a position), the fallback order (Arc@
+  before Arc, USGS in Alaska).
+- **Leftovers of #192:** a hazy capture keeps its flat look once its
+  colour is levelled (the Abaco L's foot: half the seabed detail; a
+  contrast-restore pass did not work, see the history); capture seams
+  on land are not handled.
 
 ## Coding style
 
