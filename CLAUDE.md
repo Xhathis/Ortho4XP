@@ -209,7 +209,15 @@ something.
   imprint_masks_to_dds (since 2026-11-26), use_decal_on_terrain,
   distance_masks_too, batch_parallel_tiles 3, cleaning_level 3,
   max_download_slots 2, osm_source geofabrik, osm_cache_max_age 30,
-  imagery_fallback Arc, BI (default), custom_overlay_src = X-Plane 12
+  imagery_fallback ['USGS', 'Arc@', 'Arc', 'BI', 'GL'] (since
+  2026-12-13, before ['Arc@', 'Arc', 'BI']), sharpest_imagery True
+  with sharpest_candidates ['Arc@', 'WB2015', 'BI'] and
+  sea_depth_fade True (since 2026-12-13, the user's OK; global app
+  settings, no tile config has them; backup
+  `cfg_backups\2026-12-13_rebuild_settings`; snow_free_imagery,
+  colour_field, lake_fade, lake_seams, sea_seams, remove_watermarks
+  written as False; a tile gets them at its next step 3),
+  custom_overlay_src = X-Plane 12
   Global Scenery, custom_overlay_src_alternate = X-Plane 12 Demo Areas,
   overpass_server_choice DE. Never leave a test config in place; backups of
   changed configs go to `G:\Ortho4XP_tests\cfg_backups\<date>_<name>`
@@ -391,17 +399,12 @@ something.
   texture refresh like `refresh_xp_water.py`, no steps 1-2. The other
   phase 4 ideas are not started. #187 (sea_depth_fade) is a first
   step: it keeps the photo over shallows instead of the flat fade.
-- **Not decided: which new settings go on for the rebuild** (global
-  cfg and tile configs; a tile gets them only at its next step 3, or
-  steps 1-3 for the DEM). Proposed in
-  `G:\Ortho4XP_tests\five_items_report_2026-12-13.md`:
-  sea_depth_fade=True, sharpest_imagery=True with
-  sharpest_candidates ['Arc@', 'WB2015', 'BI'], imagery_fallback
-  ['USGS', 'Arc@', 'Arc', 'BI', 'GL']; also snow_free_imagery,
-  colour_field, lake_fade, lake_seams, sea_seams, remove_watermarks.
-  Still open from the 12-13 morning report: the lake-fade pale rims
-  around delta islands (needs a position), the fallback order (Arc@
-  before Arc, USGS in Alaska).
+- **Not decided: the other new settings for the rebuild**
+  (snow_free_imagery, colour_field, lake_fade, lake_seams, sea_seams,
+  remove_watermarks: False in Ortho4XP.cfg since 2026-12-13). Still
+  open from the 12-13 morning report: the lake-fade pale rims around
+  delta islands (needs a position), the fallback order (Arc@ before
+  Arc, USGS in Alaska).
 - **Leftovers of #192:** a hazy capture keeps its flat look once its
   colour is levelled (the Abaco L's foot: half the seabed detail; a
   contrast-restore pass did not work, see the history); capture seams
