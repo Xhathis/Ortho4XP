@@ -1,0 +1,466 @@
+"""One colour across textures: a smooth correction toward a reference (#180).
+
+GO2 mosaics captures of different dates and processing: textures of one
+tile differ in tint (purple, olive, lavender side by side on +66+014's
+Saltfjellet) and many have a blue cast (+66+014: B-R +8 against
+Sentinel-2's -8 on 60 textures, green the same; "minty" forest floors and
+slopes in X-Plane, the user's flight of 2026-12-11). A cloudless Sentinel-2
+mosaic (EOX s2cloudless) has one calibrated colour everywhere, but only
+10 m pixels. So each texture keeps its own detail and takes the
+reference's colour at a coarse scale: in BLOCKS x BLOCKS blocks the
+difference reference - own (CIE Lab, block medians) is smoothed and added.
+
+Measured on lab +66+014 (359 textures, tools/eval_colour_field.py):
+patchwork (block colour against the reference, tile mean removed) 14.8 ->
+8.1, the jump across texture borders (above the jump inside textures) 3.9
+-> 1.4, cast B-R +1.6 -> -8.0 (reference -8.2). Corrected on its own a
+texture did not land on the same colour as its neighbour at their border:
+the smoothing and the enlargement ran out at the edge, and steps of 11-13
+levels showed as straight lines on smooth lake water (Langvatnet, flown
+2026-12-12; the photo there is continuous). So the correction is worked
+out on the texture and its 8 neighbours (their cached JPGs, the reference
+mosaic around): neighbours get the same correction along their edge.
+
+Choices, each from what went wrong without it (+66+014, 2026-12-11):
+- block medians, and blocks white in either image left out (filled from
+  the ground around): with means, the reference's late-snow patches and
+  the own image's clouds made grey haze on summer ground;
+- lightness at LIGHT_SHARE and smoother (LIGHT_SIGMA): the own image's
+  cloud shadows were lifted into haze at full share; colour (a, b) is
+  taken whole, it is what the cast is;
+- bright pixels keep their colour (PROTECT_L): snow turned cream where the
+  ground's shift toward yellow was applied to it;
+- blocks that differ by more than a tint are left out (CONTENT_C,
+  CONTENT_L): Storglomvatnet's shore turned orange where GO2 has water and
+  Sentinel-2 the reservoir's dry bank (b +37 on the water).
+"""
+import math
+
+import numpy
+from PIL import Image
+
+BLOCKS = 16  # blocks per texture side (a ZL16 texture: ~250 m at 66 N)
+STAT_PX = 256  # the size both images are compared at
+WORK_PX = 1024  # the size the correction is worked out at per pixel
+COLOUR_SIGMA = 0.7  # blocks
+LIGHT_SIGMA = 1.5  # blocks
+LIGHT_SHARE = 0.5
+WHITE_L = 72.0  # a block this light with chroma below WHITE_C is snow,
+WHITE_C = 12.0  # ice or cloud: no colour to compare
+# a block whose difference is larger is other ground, not another tint
+# (a reservoir at another level, a moved river bank, a field ploughed):
+# on +66+014, 1.4% of the blocks above CONTENT_C, ~2% above CONTENT_L
+CONTENT_C = 25.0
+CONTENT_L = 35.0
+PROTECT_L = 92.0  # pixels this light keep their colour; full correction
+PROTECT_RANGE = 25.0  # at PROTECT_L - PROTECT_RANGE and darker
+
+_M = numpy.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722],
+                  [0.0193, 0.1192, 0.9505]], dtype=numpy.float32)
+_MI = numpy.array([[3.2406, -1.5372, -0.4986], [-0.9689, 1.8758, 0.0415],
+                   [0.0557, -0.2040, 1.0570]], dtype=numpy.float32)
+_WHITE = numpy.array([0.95047, 1.0, 1.08883], dtype=numpy.float32)
+
+
+def to_lab(rgb):
+    """sRGB (..., 3, 0-255) -> CIE Lab (D65), float32."""
+    c = numpy.asarray(rgb, dtype=numpy.float32) / 255
+    c = numpy.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    xyz = c @ _M.T / _WHITE
+    f = numpy.where(xyz > 0.008856, numpy.cbrt(xyz), 7.787 * xyz + 16 / 116)
+    return numpy.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]),
+                        200 * (f[..., 1] - f[..., 2])], axis=-1)
+
+
+def from_lab(lab):
+    """CIE Lab -> sRGB float32 (0-255, not clipped)."""
+    lab = numpy.asarray(lab, dtype=numpy.float32)
+    fy = (lab[..., 0] + 16) / 116
+    f = numpy.stack([fy + lab[..., 1] / 500, fy, fy - lab[..., 2] / 200],
+                    axis=-1)
+    xyz = numpy.where(f > 0.2069, f ** 3, (f - 16 / 116) / 7.787) * _WHITE
+    c = numpy.clip(xyz @ _MI.T, 0, None)
+    c = numpy.where(c > 0.0031308, 1.055 * c ** (1 / 2.4) - 0.055, 12.92 * c)
+    return c * 255
+
+
+def block_medians(lab, blocks=BLOCKS):
+    """(blocks, blocks, 3) medians of a square Lab image's blocks."""
+    n = lab.shape[0] // blocks
+    a = lab[:n * blocks, :n * blocks].reshape(blocks, n, blocks, n, 3)
+    a = a.transpose(0, 2, 1, 3, 4).reshape(blocks, blocks, n * n, 3)
+    return numpy.median(a, axis=2)
+
+
+def _blur(a, sigma):
+    """a (2D) under a Gaussian of sigma cells; edges repeat."""
+    r = max(1, int(3 * sigma))
+    x = numpy.arange(-r, r + 1, dtype=numpy.float32)
+    k = numpy.exp(-0.5 * (x / sigma) ** 2)
+    k /= k.sum()
+    a = numpy.pad(a, r, mode="edge")
+    a = numpy.apply_along_axis(lambda v: numpy.convolve(v, k, "valid"), 0, a)
+    return numpy.apply_along_axis(lambda v: numpy.convolve(v, k, "valid"), 1,
+                                  a)
+
+
+def _fill(diff, weight, sigma):
+    """diff smoothed over the cells with weight, the others filled in from
+    ever wider neighbourhoods (normalised convolution); 0 where nothing
+    is near."""
+    out = numpy.zeros_like(diff)
+    filled = numpy.zeros(weight.shape, dtype=bool)
+    for s in (sigma, 2 * sigma, 4 * sigma, 8 * sigma):
+        bw = _blur(weight, s)
+        bd = _blur(diff * weight, s)
+        ok = (bw > 0.05) & ~filled
+        out[ok] = bd[ok] / bw[ok]
+        filled |= ok
+    return out
+
+
+def _white(b):
+    return (b[..., 0] > WHITE_L) & (numpy.hypot(b[..., 1], b[..., 2]) < WHITE_C)
+
+
+def correction(own_lab, ref_lab):
+    """(BLOCKS, BLOCKS, 3) Lab correction for own from ref (both square
+    Lab images of the same ground); None if no block can be compared (all
+    snow, ice, cloud or other ground)."""
+    return correction_blocks(block_medians(own_lab), block_medians(ref_lab))
+
+
+def correction_blocks(bo, br):
+    """correction from block medians (own, reference: (n, n, 3) Lab, any
+    n); own blocks that are NaN (a neighbour texture not on disk) are left
+    out like snow and filled from the ground around."""
+    known = numpy.isfinite(bo).all(axis=-1)
+    diff = numpy.where(known[..., None], br - bo, 0)
+    bo = numpy.where(known[..., None], bo, 0)
+    weight = (known & ~_white(bo) & ~_white(br)
+              & (numpy.hypot(diff[..., 1], diff[..., 2]) <= CONTENT_C)
+              & (numpy.abs(diff[..., 0]) <= CONTENT_L)).astype(numpy.float32)
+    if not weight.any():
+        return None
+    out = numpy.stack([
+        _fill(diff[..., 0], weight, LIGHT_SIGMA) * LIGHT_SHARE,
+        _fill(diff[..., 1], weight, COLOUR_SIGMA),
+        _fill(diff[..., 2], weight, COLOUR_SIGMA)], axis=-1)
+    return out
+
+
+def _enlarge(a, size):
+    return numpy.asarray(Image.fromarray(a.astype(numpy.float32), "F").resize(
+        (size, size), Image.Resampling.BICUBIC))
+
+
+def _stat_blocks(image):
+    """BLOCKS x BLOCKS Lab block medians of an image (any size)."""
+    return block_medians(to_lab(image.convert("RGB").resize(
+        (STAT_PX, STAT_PX), Image.Resampling.BOX)))
+
+
+def apply(image, reference, neighbours=None):
+    """image (RGB, square) with its colours toward reference's (an RGB
+    image of the same ground, any size), or None if nothing could be
+    compared. The correction is worked out at WORK_PX per pixel (bright
+    pixels protected) and its RGB difference enlarged to image's size:
+    the result keeps every pixel of image's detail.
+
+    With neighbours ({(dx, dy): image or None} for the 8 textures around,
+    dy down) reference is the 3 x 3 mosaic around the texture, and the
+    correction is worked out on all nine: neighbours then have the same
+    one along their shared edge (#180 corrected on its own left steps of
+    11-13 levels at texture borders, seen as straight lines on smooth
+    lake water, Langvatnet 2026-12-12)."""
+    size = image.size[0]
+    work_px = min(WORK_PX, size)
+    if neighbours is None:
+        ref = to_lab(reference.convert("RGB").resize(
+            (STAT_PX, STAT_PX), Image.Resampling.BICUBIC))
+        corr = correction(to_lab(image.resize((STAT_PX, STAT_PX),
+                                              Image.Resampling.BOX)), ref)
+        if corr is None:
+            return None
+        up = numpy.stack([_enlarge(corr[..., k], work_px) for k in range(3)],
+                         axis=-1)
+    else:
+        n = BLOCKS
+        bo = numpy.full((3 * n, 3 * n, 3), numpy.nan, numpy.float32)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                im = image if (dx, dy) == (0, 0) else neighbours.get((dx, dy))
+                if im is not None:
+                    bo[(dy + 1) * n:(dy + 2) * n,
+                       (dx + 1) * n:(dx + 2) * n] = _stat_blocks(im)
+        br = block_medians(to_lab(reference.convert("RGB").resize(
+            (3 * STAT_PX, 3 * STAT_PX), Image.Resampling.BICUBIC)), 3 * n)
+        corr = correction_blocks(bo, br)
+        if corr is None:
+            return None
+        # the texture's blocks and one of each neighbour around: the
+        # enlargement at the edge runs toward the neighbour's own value
+        corr = corr[n - 1:2 * n + 1, n - 1:2 * n + 1]
+        b = work_px // n
+        up = numpy.stack([_enlarge(corr[..., k], (n + 2) * b)[b:-b, b:-b]
+                          for k in range(3)], axis=-1)
+    work_rgb = numpy.asarray(
+        image.resize((work_px, work_px), Image.Resampling.BOX),
+        dtype=numpy.float32)
+    work = to_lab(work_rgb)
+    keep = numpy.clip((PROTECT_L - work[..., 0]) / PROTECT_RANGE, 0, 1)
+    delta = from_lab(work + up * keep[..., None]) - work_rgb
+    out = numpy.asarray(image, dtype=numpy.float32)
+    for k in range(3):
+        d = delta[..., k] if work_px == size else _enlarge(delta[..., k], size)
+        out[..., k] += d
+    return Image.fromarray(out.clip(0, 255).round().astype(numpy.uint8))
+
+
+################################################################################
+# Lake fade (#181): on inland water X-Plane draws the texture over its own
+# water (the _water_overlay terrains), so whatever the photo shows there is
+# seen: GO2's capture pieces as straight-edged quads (Langvatnet, flown
+# 2026-12-12), "(c) Google" placeholder pieces, cloud shadows. The photo
+# carries no detail worth keeping away from the shore, so there it is
+# replaced by the reference's water colour (continuous across textures,
+# cloudless); near the shore the photo's shallows and beaches stay.
+
+# {tile "+66+014": (N, 3, 2) lon, lat of its inland water triangles}, set
+# by step 3's DSF build (which reads the mesh anyway) before any texture of
+# that step is converted, dropped at the end of the step
+inland_water = {}
+# {tile: (N, 3, 2) float32 lon, lat of all its water triangles, sea and
+# inland}: which pieces of a texture are land (#189)
+all_water = {}
+# {tile: the highest mesh node (m)}: where snow is possible (#191)
+max_altitude = {}
+
+
+def set_inland_water(key, node_coords, tri_idx, tri_types):
+    """Keeps the triangles of type 1 (inland water, drawn as X-Plane water
+    with the photo over it) of a mesh read by the DSF build."""
+    idx = numpy.asarray(tri_idx).reshape(-1, 3)[numpy.asarray(tri_types) == 1]
+    nc = numpy.asarray(node_coords)
+    inland_water[key] = numpy.stack([nc[5 * idx], nc[5 * idx + 1]], axis=-1)
+    idx = numpy.asarray(tri_idx).reshape(-1, 3)[numpy.asarray(tri_types) > 0]
+    all_water[key] = numpy.stack([nc[5 * idx], nc[5 * idx + 1]],
+                                 axis=-1).astype(numpy.float32)
+    if len(nc) >= 5:
+        max_altitude[key] = float(nc[2::5].max())
+
+
+SHORE_KEEP_M = 40.0  # the photo stays whole this far from the shore,
+SHORE_FADE_M = 200.0  # and is gone this much farther out (80 m showed
+# the straight line where an OSM lake meets a delta mapped as land)
+WATER_SIGMA_M = 120.0  # the reference's water, smoothed (its 10 m pixels)
+WATER_WIDE_M = 1000.0  # and held within WATER_HOLD of its colour at this
+WATER_HOLD = 5.0  # scale: s2cloudless lakes carry haze blobs and mountain
+# shadows of a few 100 m. Both on the 3x3 reference pieces around the
+# texture, so that textures side by side get the same water (a hold on each
+# texture's own median showed their borders on the lake).
+KEEP_M = 15.0  # the photo stays where it is lighter than the water
+KEEP_L = (18.0, 28.0)  # colour by these (L): sand bars and beaches inside
+# the OSM water. A local spread test kept GO2's capture edges as thin lines
+# (they spread as much as sand); capture pieces, "(c) Google" placeholders
+# and cloud shadows are not that much lighter. At 10-18 sediment and
+# shallows at a delta's mouth stayed as light blotches floating in the
+# faded lake (+66+013, 2026-12-12); emerged sand bars are 25-40 lighter.
+
+
+def water_raster(tris, til_x_left, til_y_top, zoomlevel, size, span=16):
+    """(size, size) float32, 1 on the inland water triangles (tris: (N, 3, 2)
+    lon, lat) in the span x span tiles from (til_x_left, til_y_top) (16: a
+    texture), 0 elsewhere; None if there is no water."""
+    if tris is None or not len(tris):
+        return None
+    from PIL import ImageDraw
+    n = 2.0 ** zoomlevel
+    px = (tris[..., 0] / 360 + 0.5) * n - til_x_left
+    lat = numpy.radians(tris[..., 1])
+    py = (1 - numpy.log(numpy.tan(lat) + 1 / numpy.cos(lat)) / numpy.pi) / 2 \
+        * n - til_y_top
+    scale = size / span
+    (px, py) = (px * scale, py * scale)
+    near = ((px.max(1) >= 0) & (px.min(1) <= size)
+            & (py.max(1) >= 0) & (py.min(1) <= size))
+    if not near.any():
+        return None
+    im = Image.new("L", (size, size), 0)
+    draw = ImageDraw.Draw(im)
+    for (xs, ys) in zip(px[near], py[near]):
+        draw.polygon(list(zip(xs.tolist(), ys.tolist())), fill=255)
+    a = numpy.asarray(im, dtype=numpy.float32) / 255
+    return a if a.any() else None
+
+
+def tile_box(size, lat, lon, til_x_left, til_y_top, zoomlevel, span):
+    """(i0, i1, j0, j1): the columns and rows of a (size, size) raster of
+    the span x span tiles from (til_x_left, til_y_top) that lie inside the
+    1x1 degree tile (lat, lon: its south-west corner); empty ranges when it
+    does not reach into it."""
+    n = 2.0 ** zoomlevel
+    scale = size / span
+
+    def y_of(la):
+        la = math.radians(la)
+        return ((1 - math.log(math.tan(la) + 1 / math.cos(la)) / math.pi)
+                / 2 * n - til_y_top) * scale
+    x0 = ((lon / 360 + 0.5) * n - til_x_left) * scale
+    x1 = (((lon + 1) / 360 + 0.5) * n - til_x_left) * scale
+    return (max(0, math.ceil(x0)), min(size, math.floor(x1)),
+            max(0, math.ceil(y_of(lat + 1))), min(size, math.floor(y_of(lat))))
+
+
+def beyond_tile(a, lat, lon, til_x_left, til_y_top, zoomlevel, span,
+                reach=None):
+    """a (water_raster's, span tiles from til_x_left, til_y_top) with the
+    pixels outside the 1x1 degree tile (lat, lon: its south-west corner)
+    given the value of the nearest pixel inside: the tile's mesh knows only
+    its own water, and a lake going on into the next tile must not get a
+    shore at the tile's border (a band of photo on each side of it).
+    reach (pixels): copied only this far, 0 beyond."""
+    size = a.shape[0]
+    (i0, i1, j0, j1) = tile_box(size, lat, lon, til_x_left, til_y_top,
+                                zoomlevel, span)
+    if i0 >= i1 or j0 >= j1:
+        return a
+    r = numpy.arange(size)
+    cols = numpy.clip(r, i0, i1 - 1)
+    rows = numpy.clip(r, j0, j1 - 1)
+    out = a[rows][:, cols]
+    if reach is not None:
+        far = ((numpy.abs(rows - r) > reach)[:, None]
+               | (numpy.abs(cols - r) > reach)[None, :])
+        out = numpy.where(far, 0, out).astype(a.dtype)
+    return out
+
+
+BEYOND_M = 300.0  # at a tile's border the water colour is that of the
+BLEND_M = 1500.0  # water within this of the border on both sides (the next
+# tile's as the border's copy), blended into the tile's own colour over
+# BLEND_M: both tiles see nearly the same water there and meet at one
+# colour. Copied across a whole lake the border's water took the far
+# shore's forest for water; each tile's own colour (its 1 km hold) differs
+# from the next one's where the water changes across the border (a silt
+# plume on Langvatnet: 6 to 15 levels at 14 E, +66+013/+66+014, 2026-12-12)
+
+
+def _box(a, r, axis):
+    """Mean over 2r+1 cells along axis; edges repeat."""
+    pad = [(0, 0)] * a.ndim
+    pad[axis] = (r + 1, r)
+    c = numpy.cumsum(numpy.pad(a, pad, mode="edge"), axis=axis,
+                     dtype=numpy.float64)
+    n = a.shape[axis]
+    hi = numpy.take(c, numpy.arange(2 * r + 1, 2 * r + 1 + n), axis=axis)
+    lo = numpy.take(c, numpy.arange(0, n), axis=axis)
+    return ((hi - lo) / (2 * r + 1)).astype(numpy.float32)
+
+
+def _blur_image(a, sigma_px):
+    """a (2D) under a near-Gaussian of sigma_px (three box passes per axis,
+    fast at any sigma); edges repeat."""
+    r = max(1, int(round((math.sqrt(4 * sigma_px ** 2 + 1) - 1) / 2)))
+    for axis in (0, 1):
+        for _ in range(3):
+            a = _box(a, r, axis)
+    return a
+
+
+def _normalised(a, weight, sigma):
+    """(a averaged over weight under a Gaussian of sigma px, the share of
+    weight under it): the average means little where the share is ~0."""
+    bw = _blur_image(weight, sigma)
+    return (numpy.stack([_blur_image(a[..., k] * weight, sigma) / (bw + 1e-6)
+                         for k in range(a.shape[-1])], axis=-1), bw)
+
+
+WATER_KNOWN = 0.05  # share of open water under the wide Gaussian from which
+# its colour counts; below, the photo stays (a braided river's channels, a
+# delta's edge: with no open water near, the average was nearly black and
+# printed dark smudges beside the islands, +66+013, 2026-12-12)
+
+
+def water_colour(ref3, water3, metres_per_px, inside=None):
+    """(colour, known) of the middle third of ref3 (an RGB image of the 3x3
+    reference pieces around a texture; water3 its inland water mask, at any
+    size): the water colour from the reference's water only, away from its
+    shore, and how far it is known (0..1, WATER_KNOWN). inside: (i0, i1,
+    j0, j1), the tile in ref3's pixels (tile_box): the colour at its border
+    is then that of the water near the border on both sides (BEYOND_M)."""
+    n = ref3.size[0]
+    ref = numpy.asarray(ref3.convert("RGB"), dtype=numpy.float32)
+    m = numpy.asarray(Image.fromarray(water3, "F").resize(
+        (n, n), Image.Resampling.BILINEAR))
+    m_px = metres_per_px * 3 * 4096 / n  # metres per reference pixel
+    core = (_blur_image(m, SHORE_KEEP_M / m_px) > 0.75).astype(numpy.float32)
+    if not core.any():
+        core = (m > 0.5).astype(numpy.float32)
+    (fine, bf) = _normalised(ref, core, WATER_SIGMA_M / m_px)
+    (wide, bw) = _normalised(ref, core, WATER_WIDE_M / m_px)
+    # where even the wide average is unknown, all the water of the 3x3 (the
+    # weight is 0 there: only a colour that is never black)
+    whole = (ref * core[..., None]).sum(axis=(0, 1)) / max(core.sum(), 1)
+    wide = numpy.where((bw > WATER_KNOWN)[..., None], wide, whole)
+    fine = numpy.where((bf > WATER_KNOWN)[..., None], fine, wide)
+    colour = numpy.clip(fine, wide - WATER_HOLD, wide + WATER_HOLD)
+    known = numpy.clip(bw / WATER_KNOWN, 0, 1)
+    if inside is not None:
+        (i0, i1, j0, j1) = inside
+        (r, c) = numpy.ogrid[0:n, 0:n]
+        # distance (pixels) to the tile's border, negative outside
+        d = numpy.minimum(numpy.minimum(c - i0, i1 - 1 - c),
+                          numpy.minimum(r - j0, j1 - 1 - r)).astype(numpy.float32)
+        band = core * (numpy.abs(d) <= BEYOND_M / m_px)
+        (near, bn) = _normalised(ref, band, WATER_SIGMA_M / m_px)
+        t = numpy.clip(1 - d / (BLEND_M / m_px), 0, 1) * (bn > WATER_KNOWN)
+        colour = colour + (near - colour) * t[..., None]
+    third = (slice(n // 3, 2 * n // 3),) * 2
+    return (numpy.ascontiguousarray(colour[third]),
+            numpy.ascontiguousarray(known[third]))
+
+
+def lake_fade(image, colour, water, metres_per_px, margin=0, known=None):
+    """image with its inland water (water: a float mask, square, 1 = water,
+    with margin pixels of the ground around the texture on each side, so
+    that the distance to the shore does not stop at the texture's border)
+    faded into colour (water_colour's, any size; known: where it is known,
+    the same size) away from the shore; image itself when no pixel is far
+    enough from the shore."""
+    work = water.shape[0] - 2 * margin
+    m_px = metres_per_px * image.size[0] / work  # metres per work pixel
+    # distance from a straight shore d by the blurred mask: b = Phi(d / sig)
+    # (Phi the normal CDF); weight 0 within SHORE_KEEP_M, 1 beyond
+    # SHORE_KEEP_M + SHORE_FADE_M. A bay or a narrow lake gets less.
+    sig = (SHORE_KEEP_M + SHORE_FADE_M) / 2 / m_px
+    b = _blur_image(water, sig)
+    phi = lambda d: 0.5 * (1 + math.erf(d / m_px / sig / math.sqrt(2)))
+    (b0, b1) = (phi(SHORE_KEEP_M), phi(SHORE_KEEP_M + SHORE_FADE_M))
+    w = numpy.clip((b - b0) / (b1 - b0), 0, 1) * (water > 0.5)
+    w = numpy.ascontiguousarray(w[margin:margin + work, margin:margin + work])
+    if known is not None:
+        w *= numpy.asarray(Image.fromarray(known.astype(numpy.float32), "F")
+                           .resize((work, work), Image.Resampling.BILINEAR))
+    if not w.any():
+        return image
+    colour = numpy.stack([numpy.asarray(Image.fromarray(
+        numpy.ascontiguousarray(colour[..., k]), "F").resize(
+        (work, work), Image.Resampling.BICUBIC)) for k in range(3)], axis=-1)
+    own = to_lab(numpy.asarray(image.convert("RGB").resize(
+        (work, work), Image.Resampling.BOX)))[..., 0]
+    lighter = own - to_lab(colour)[..., 0]
+    keep = numpy.clip((lighter - KEEP_L[0]) / (KEEP_L[1] - KEEP_L[0]), 0, 1)
+    keep = numpy.clip(_blur_image(keep, KEEP_M / m_px) * 2, 0, 1)
+    w *= 1 - keep
+    size = image.size[0]
+    if work != size:
+        w = numpy.asarray(Image.fromarray(w, "F").resize(
+            (size, size), Image.Resampling.BICUBIC)).clip(0, 1)
+        colour = numpy.stack([numpy.asarray(Image.fromarray(
+            numpy.ascontiguousarray(colour[..., k]), "F").resize(
+            (size, size), Image.Resampling.BICUBIC)) for k in range(3)],
+            axis=-1)
+    out = numpy.asarray(image.convert("RGB"), dtype=numpy.float32)
+    out += (colour - out) * w[..., None]
+    return Image.fromarray(out.clip(0, 255).round().astype(numpy.uint8))

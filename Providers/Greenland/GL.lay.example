@@ -1,0 +1,22 @@
+# Greenland's satellite orthophoto mosaic (Styrelsen for Dataforsyning og
+# Infrastruktur, gl_satellitfoto): mostly 10 m satellite, 0.2 m and 1.6 m in
+# regional areas (Pituffik/Thule). Needs the same personal Dataforsyningen
+# token as Denmark/DF.lay: copy this file to GL.lay in this folder and put
+# the token in url_prefix. GL.lay is in .gitignore: a token never goes into
+# git.
+# Measured 2026-12-12 (40 points in Greenland): real imagery at 20, never an
+# enlarged lower level, the best image at 6 (Arc@ 1, Arc/BI enlarged at 15).
+# Meant as the last imagery_fallback in Greenland (#188): it fills what
+# GO2, Arc@, Arc and BI do not have at the asked level, where GO2's own
+# lower levels (blurry) came next before. fallback_area keeps it to
+# Greenland (#184).
+request_type=wms
+wms_size=1024
+epsg_code=3857
+wms_version=1.1.1
+url_prefix=https://api.dataforsyningen.dk/wms/gl_satellitfoto?token=YOUR_TOKEN&
+layers=ortofoto
+max_threads=4
+imagery_dir=code
+in_GUI=False
+fallback_area=-74,59,-10,84

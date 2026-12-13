@@ -12,6 +12,7 @@ from math import ceil, floor
 from PIL import Image, ImageDraw
 import subprocess
 import O4_Bathymetry as BATHY
+import O4_Colour_Field as CF
 import O4_File_Names as FNAMES
 import O4_Geo_Utils as GEO
 import O4_Mask_Utils as MASK
@@ -701,6 +702,9 @@ def build_dsf(tile, download_queue):
         t = tri_types[i] & has_water
         t = t and (2 * (t > 1 or tile.use_masks_for_inland) or 1)
         tri_types[i] = t
+    # the lake fade of this step's conversions (#181) needs them
+    CF.set_inland_water(FNAMES.short_latlon(tile.lat, tile.lon), node_coords,
+                        tri_idx, tri_types)
 
     # 3 Recut water tris for XP12
     UI.vprint(1, "-> Adapting water triangles to XP12 requirements")

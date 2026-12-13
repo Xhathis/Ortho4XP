@@ -35,6 +35,7 @@ from PIL import Image
 import O4_File_Names as FNAMES
 import O4_Geo_Utils as GEO
 import O4_Overlay_Utils as OVL
+import O4_Sea_Depth as DEPTH
 import O4_UI_Utils as UI
 
 # Width of the fade from the photo's water colour to X-Plane's (m). 300 m
@@ -267,6 +268,69 @@ def shore_fade(tile, til_x, til_y, zoomlevel, n=GRID):
         (n, n), Image.Resampling.BILINEAR), dtype=numpy.float32)
 
 
+def with_depth(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
+               image=None, xp=None):
+    """w (n x n fade weights, or None) where the sea is shallow enough to
+    show its bottom also keeps the photo's colour (#187): the smaller of
+    the two weights; None if both are None. Shallow by ETOPO or by the
+    photo (image, with X-Plane's colours xp on the n x n grid), where the
+    photo's colour is a clear water's (O4_Sea_Depth)."""
+    if not DEPTH.sea_depth_fade:
+        return w
+    (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
+    d = DEPTH.depth_weights(tile_lat, tile_lon, lat, lon)
+    if image is None or xp is None:
+        s = d
+    else:
+        small = numpy.asarray(image.convert("RGB").resize(
+            (n, n), Image.Resampling.BOX), dtype=numpy.float32)
+        (lighter, clear) = DEPTH.photo_weights(
+            small, xp, _metres_per_cell(til_x, til_y, zoomlevel, n))
+        s = DEPTH.shallow_weights(d, lighter, clear)
+    if s is None:
+        return w
+    return s if w is None else numpy.minimum(w, s)
+
+
+def _metres_per_cell(til_x, til_y, zoomlevel, n):
+    lat_c = GEO.gtile_to_wgs84(til_x + 8, til_y + 8, zoomlevel)[0]
+    return GEO.webmercator_pixel_size(lat_c, zoomlevel) * 16 * 256 / n
+
+
+PREVIEW_MAX_DEPTH = 500.0  # the preview is asked only where ETOPO has a
+# depth under this below the texture (open ocean is deeper)
+PREVIEW_SHARE = 0.01  # shallow cells a preview needs for a mask
+
+
+def _preview_shallow(tile, til_x, til_y, zoomlevel, provider_code, w):
+    """True if the provider's preview of the texture (one piece, 4 levels
+    lower) shows clear shallow water that w (the shore fade, or None)
+    does not already keep; False if not or not known."""
+    import O4_Imagery_Utils as IMG
+    provider = IMG.providers_dict.get(provider_code)
+    if (provider is None or provider.get("grid_type") != "webmercator"
+            or zoomlevel < 4 or til_x % 16 or til_y % 16):
+        return False
+    (ok, piece) = IMG.get_wmts_image(zoomlevel - 4, til_x // 16, til_y // 16,
+                                     provider, IMG.requests.Session(),
+                                     fallback=False, max_down_sample=0)
+    if not ok:
+        return False
+    n = 256
+    rgb = numpy.asarray(piece.convert("RGB").resize((n, n)), numpy.float32)
+    wmap = water_map(tile.lat, tile.lon)
+    (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
+    xp = map_colours(wmap, tile.lat, tile.lon, lat, lon)
+    (lighter, clear) = DEPTH.photo_weights(
+        rgb, xp, _metres_per_cell(til_x, til_y, zoomlevel, n))
+    s = DEPTH.shallow_weights(None, lighter, clear)
+    if w is not None:
+        w = numpy.asarray(Image.fromarray(numpy.round(w * 255).astype(
+            numpy.uint8)).resize((n, n)), numpy.float32) / 255
+        s = numpy.where(w < FADE_SEEN, 1.0, s)  # the shore fade's own
+    return bool((s < 0.5).mean() >= PREVIEW_SHARE)
+
+
 def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
     """For a texture with sea triangles and no mask of its own: an
     all-water mask (L, as MASK.needs_mask's) if the photo's water near a
@@ -280,7 +344,19 @@ def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
     if water_map(tile.lat, tile.lon) is None:
         return None
     w = shore_fade(tile, til_x, til_y, zoomlevel, GRID)
-    if w is None or not ((w > 0) & (w < FADE_SEEN)).any():
+    (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, GRID)
+    d = DEPTH.depth_weights(tile.lat, tile.lon, lat, lon)
+    # the photo's colour kept on a shallow bank, however far from a shore
+    # (#187): by ETOPO, or where ETOPO's depth is not open ocean's by the
+    # provider's preview (ETOPO's banks can be an interpolated slope)
+    shallow = d is not None and (d < FADE_SEEN).any() and (
+        w is None or (numpy.minimum(w, d) < FADE_SEEN).any())
+    if not shallow and DEPTH.sea_depth_fade:
+        depth = DEPTH.depths(tile.lat, tile.lon, lat[::8], lon[::8])
+        if depth is None or float(depth.min()) < PREVIEW_MAX_DEPTH:
+            shallow = _preview_shallow(tile, til_x, til_y, zoomlevel,
+                                       args[0] if args else None, w)
+    if not shallow and (w is None or not ((w > 0) & (w < FADE_SEEN)).any()):
         return None
     size = max(1, 4096 // 2 ** (zoomlevel - tile.mask_zl))
     return Image.new("L", (size, size), 0)
@@ -306,10 +382,12 @@ def blend_water_colour(image, mask, tile_lat, tile_lon, til_x, til_y,
         w = fade
     else:
         w = fade_weights(mask_arr, metres_per_px, n)
-    if not w.any():
-        return image
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
     xp = map_colours(wmap, tile_lat, tile_lon, lat, lon)
+    w = with_depth(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
+                   image, xp)
+    if w is None or not w.any():
+        return image
     # Both at full size: the colours and the fade vary over tens of metres
     # at most, a bilinear enlargement of the grid is exact enough.
     xp_im = Image.fromarray(numpy.round(xp).astype(numpy.uint8)).resize(

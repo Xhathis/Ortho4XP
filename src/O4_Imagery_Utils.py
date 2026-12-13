@@ -15,12 +15,16 @@ from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from pyproj.exceptions import CRSError
 import requests
 
+import O4_Colour_Field as CF
+import O4_Lake_Seams as SEAMS
+import O4_Sea_Seams as SEA_SEAMS
 import O4_File_Names as FNAMES
 import O4_Geo_Utils as GEO
 import O4_Mask_Utils as MASK
 import O4_Mesh_Utils as MESH
 import O4_OSM_Utils as OSM
 import O4_UI_Utils as UI
+import O4_Watermark as WM
 import O4_XP_Water as XPW
 import O4_Vector_Utils as VECT
 from O4_Parallel_Utils import parallel_execute
@@ -110,6 +114,104 @@ SWAP_COLOUR_MAX = 25.0
 # Textures with pieces from a fallback provider:
 # {tile coords: {file name: [provider codes]}} (#117).
 fallback_imgs = {}
+# Textures downloaded (JPG written) in this run: {tile coords: set of file
+# names}. Their entries in the tile's imagery record are replaced (#185).
+downloaded_imgs = {}
+# Snow-free imagery (#178): GO2 shows late-winter snow (and sea ice) on
+# ground where Bing or Arc have a summer image at the same zoom level
+# (2026-12-10 sample of 29 tiles: 6% of the points with ground features,
+# Alps, Norway, Andes, Greenland; 5 of 93 textures of +69-052). With
+# snow_free_imagery on, a texture whose snow share (bright, unsaturated
+# pixels) is SNOW_MIN or more is compared with the imagery_fallback
+# providers: a preview two levels lower (16 pieces) first, then the whole
+# texture; it is taken from the first whose snow share is SNOW_GAIN or
+# more lower and whose image is real (asked level, detail). Glaciers and
+# ice caps are white in every provider and stay as they are. At 0.2 the
+# partly snowy textures at the edge of a winter block stayed winter
+# (+47+011: 16 switched); at 0.08 the whole block turns summer (22), and
+# none of the extra ones was worse.
+snow_free_imagery = False
+# Where no snow falls, white is sand, surf, salt or cloud, not snow (#191:
+# a Bahamas build, +26-078, swapped white beach pieces for Arc's): within
+# SNOW_LAT of the equator only tiles reaching SNOW_ALT (Hawaii's summits,
+# the Andes, Kilimanjaro) are looked at.
+SNOW_LAT = 30
+SNOW_ALT = 2500.0
+# Sharpest imagery (#189): where a texture's land is soft in the provider's
+# image (haze, an old blurry capture, a blown-out white one), another
+# provider is often sharper at the same spot (2026-12-12 evaluation: GO2
+# beaten on land at +34+077, +76-081, +54+012, +63-019...). With
+# sharpest_imagery on, a texture whose land pieces have a median detail
+# below SHARP_OWN_MAX gets SHARP_SAMPLE of its land pieces compared with
+# each sharpest_candidates provider; the sharpest, if SHARP_GAIN times the
+# own and with no more snow, is confirmed on the whole texture and taken.
+# Only land counts: over water waves and glint read as detail, and X-Plane
+# draws its own water there (the step 3 mesh tells which pieces are land).
+sharpest_imagery = False
+sharpest_candidates = ["Arc@", "WB2015", "BI"]
+SHARP_OWN_MAX = 3.5
+SHARP_GAIN = 1.5
+SHARP_SAMPLE = 6
+SHARP_LAND_MIN = 4  # land pieces a texture needs to be judged
+SHARP_SNOW_MAX = 0.01  # more snow than the own image by this: refused
+# (0.03 let Arc@ bring snow patches into +65+015, 2026-12-13)
+# {tile coords: {file name: provider code}} (#189)
+sharper_imgs = {}
+SNOW_MIN = 0.08
+SNOW_GAIN = 0.08
+# Textures taken whole from another provider for less snow:
+# {tile coords: {file name: provider code}} (#178).
+snow_free_imgs = {}
+# Snow pieces (#179, same setting): GO2 mosaics winter captures into summer
+# textures on its piece grid, white rectangles too small for the whole
+# texture to count as snowy (+66+014 near Mo i Rana, 2026-12-11). A block
+# of pieces at PIECE_SNOW_MIN snow or more whose ring of neighbours is
+# snow-free (PIECE_RING_MAX) is taken from the first fallback provider
+# that has every piece of it at the asked level with real detail and
+# PIECE_SNOW_GAIN less snow; its colours follow the ground around it (a
+# smooth field of the colour difference on the ring). Without the ring
+# test single summer pieces were cut into snowy mountain sides (+66+014:
+# 351 of 400 snowy pieces "would swap"); with it, 41 blocks on +66+014, 23
+# on +60+006, 31 on +47+011. PIECE_SNOW_MIN is low so that the partly white
+# pieces at a block's edge (a capture's border is not on the piece grid)
+# join the block instead of making its ring snowy. Of the providers that
+# pass, the one with the least white in the block is taken (a cloud in
+# the first one's pieces read as "an odd snow patch", 2026-12-11).
+PIECE_SNOW_MIN = 0.1
+PIECE_SNOW_GAIN = 0.25
+PIECE_SHADE_GAIN = 0.12  # winter_gain: snow in a forest's shade
+PIECE_SHADE_KEEP = 0.5
+PIECE_SHADE_WHITE = 0.02
+SHADE_MIN = 95  # winter_masks: snow in shade
+SHADE_SAT = 0.25
+PIECE_RING_MAX = 0.05
+PIECE_BLOCK_MAX = 24
+# A ring piece with this much snow at full resolution (a 2 px white line
+# along its border is 0.8%) is taken with the block (#179).
+PIECE_EDGE_SNOW = 0.005
+PIECE_WATER_DIFF = 0.1  # a fallback piece whose water differs from the
+# texture's in more of its cells stays out (a reservoir at another level)
+# {tile coords: {file name: {provider code: pieces}}} (#179).
+snow_free_pieces = {}
+
+# #180: every texture's colour is drawn toward one reference at a coarse
+# scale (O4_Colour_Field): GO2 textures of one tile differ in tint and
+# many have a blue cast. The reference is EOX's cloudless Sentinel-2
+# mosaic at the texture's zoom level - 4 (one 256 px piece covers a
+# texture), kept on disk next to EOX's other imagery.
+colour_field = False
+COLOUR_REF = "EOX"
+# #181: inland water (lakes, wide rivers) faded into the reference's water
+# colour away from the shore (O4_Colour_Field.lake_fade)
+lake_fade = False
+# #183: GO2's capture seams on inland water levelled out (O4_Lake_Seams)
+lake_seams = False
+# #192: and on the sea (O4_Sea_Seams)
+sea_seams = False
+# #182: Google's "(c) <year> Google" taken out of GO2 pieces (O4_Watermark)
+remove_watermarks = False
+# {tile coords: {file name: marks removed}} (#182)
+watermark_imgs = {}
 
 
 class ImageryReport:
@@ -1579,6 +1681,27 @@ def _detail_and_contrast(image):
             float(numpy.percentile(diff, 99.9)))
 
 
+def has_watermark(provider):
+    """True for Google's imagery, whose pieces carry the "(c) Google" text
+    O4_Watermark removes (#182): GO2 and any other layer from its servers."""
+    url = provider.get("url_template", "") or provider.get("url", "")
+    return "google." in url
+
+
+def _remove_watermarks(tile, image, provider, file_name):
+    """image without Google's marks when remove_watermarks is on and the
+    image is the provider's (#182). At conversion, not download: the JPG on
+    disk stays the provider's own, and textures already downloaded get it
+    in step 3 without a new download."""
+    if not (remove_watermarks and has_watermark(provider)):
+        return image
+    (image, marks) = WM.remove(image)
+    if marks:
+        watermark_imgs.setdefault(FNAMES.short_latlon(tile.lat, tile.lon),
+                                  {})[file_name] = marks
+    return image
+
+
 def is_enlarged(image):
     """True if image (a provider piece) is a lower zoom level enlarged:
     coarse contrast but almost no detail finer than 2 px, and no sharp
@@ -1620,30 +1743,87 @@ def colour_matched(image, own):
     return Image.fromarray(a.clip(0, 255).round().astype(numpy.uint8))
 
 
+def fallback_covers(provider, til_x, til_y, zoomlevel):
+    """True if the point (til_x, til_y) at zoomlevel (a piece's or a
+    texture's middle) lies in the provider's fallback_area, if it has one
+    (#184): "lon0,lat0,lon1,lat1" boxes, ";" between them. A regional
+    provider (USGS) asked outside its area answers with blank pieces that
+    would be pasted as found."""
+    area = provider.get("fallback_area")
+    if not area:
+        return True
+    (lat, lon) = GEO.gtile_to_wgs84(til_x, til_y, zoomlevel)
+    for box in str(area).split(";"):
+        try:
+            (lon0, lat0, lon1, lat1) = (float(v) for v in box.split(","))
+        except ValueError:
+            continue
+        if lon0 <= lon <= lon1 and lat0 <= lat <= lat1:
+            return True
+    return False
+
+
 def _fallback_piece(tilematrix, til_x, til_y, provider, http_session,
                     need_detail=False):
     """(code, image) from the first imagery_fallback provider that has the
     piece at this very level (#117), or None. Only webmercator providers
-    with the same piece size fit; a fallback is asked once, without going
-    down itself (the main provider's lower levels come next). need_detail:
-    the provider's own piece is enlarged (#171), so only a fallback piece
-    with real detail counts."""
+    with the same piece size fit, and WMS providers in EPSG:3857 (asked
+    for the piece's box; a blank answer is no data, #188); a fallback is
+    asked once, without going down itself (the main provider's lower
+    levels come next). need_detail: the provider's own piece is enlarged
+    (#171), so only a fallback piece with real detail counts."""
     size = provider.get("tile_size", 256)
     for code in imagery_fallback:
         other = providers_dict.get(code)
+        wms = (other is not None and other.get("request_type") == "wms"
+               and str(other.get("epsg_code")) == "3857")
         if (other is None or code == provider.get("code")
-                or other.get("grid_type") != "webmercator"
-                or other.get("tile_size", 256) != size
-                or tilematrix > int(other.get("max_zl", tilematrix))):
+                or not (wms or (other.get("grid_type") == "webmercator"
+                                and other.get("tile_size", 256) == size))
+                or tilematrix > int(other.get("max_zl", tilematrix))
+                or not fallback_covers(other, til_x + 0.5, til_y + 0.5,
+                                       tilematrix)):
             continue
-        (success, image) = get_wmts_image(
-            tilematrix, til_x, til_y, other, http_session,
-            fallback=False, max_down_sample=0)
+        if wms:
+            (success, image) = _wms_piece(tilematrix, til_x, til_y, size,
+                                          other, http_session)
+        else:
+            (success, image) = get_wmts_image(
+                tilematrix, til_x, til_y, other, http_session,
+                fallback=False, max_down_sample=0)
         if success and (not need_detail or has_detail(image)):
             if image.mode != "RGB":
                 image = image.convert("RGB")
             return (code, image)
     return None
+
+
+def _wms_piece(tilematrix, til_x, til_y, size, provider, http_session):
+    """(success, image) of the web mercator piece (til_x, til_y) from a WMS
+    provider in EPSG:3857; not a success if the answer is mostly blank
+    (white, black or transparent: no data there)."""
+    (lat0, lon0) = GEO.gtile_to_wgs84(til_x, til_y, tilematrix)
+    (lat1, lon1) = GEO.gtile_to_wgs84(til_x + 1, til_y + 1, tilematrix)
+    (xmin, ymax) = GEO.geo_to_webm(lon0, lat0)
+    (xmax, ymin) = GEO.geo_to_webm(lon1, lat1)
+    (success, image) = get_wms_image([xmin, ymax, xmax, ymin], size, size,
+                                     provider, http_session)
+    if not success or blank_share(image) > BLANK_MAX:
+        return (0, image)
+    return (1, image)
+
+
+# A WMS fallback piece with more blank than this is no data (#188).
+BLANK_MAX = 0.5
+
+
+def blank_share(image):
+    """Share of the pixels that are transparent, white (>= 250) or black
+    (<= 3) in every band: what a WMS answers where it has no data."""
+    a = numpy.asarray(image.convert("RGBA"), dtype=numpy.uint8)
+    rgb = a[..., :3]
+    blank = (a[..., 3] < 8) | (rgb.min(axis=2) >= 250) | (rgb.max(axis=2) <= 3)
+    return float(blank.mean())
 
 
 def _white_piece(width, height, report, no_data):
@@ -1694,6 +1874,497 @@ def get_and_paste_wmts_part(
 ################################################################################
 
 ################################################################################
+def snow_share(image):
+    """Share of snow-like pixels (bright and unsaturated: min(RGB) > 170,
+    saturation < 0.15) in image, on a 512 px copy (#178). Clouds count
+    too; dark water, rock and vegetation do not."""
+    small = image.convert("RGB")
+    if max(small.size) > 512:
+        small = small.resize((512, 512), Image.Resampling.BOX)
+    a = numpy.asarray(small, dtype=numpy.float32)
+    (mx, mn) = (a.max(axis=2), a.min(axis=2))
+    return float(((mn > 170) & ((mx - mn) / numpy.maximum(mx, 1) < 0.15)).mean())
+
+
+def less_snow(own_snow, alt_snow):
+    """True if an alternative image is clearly less snowy than the own
+    one (#178): own at SNOW_MIN or more, the alternative SNOW_GAIN lower.
+    A failed (white) piece is caught by the download's result, not here:
+    a test for pure white also refused real snowfields and kept winter
+    textures inside a switched block (+66+015: 43 switched with it, 117
+    without, the rest white in every provider)."""
+    return own_snow >= SNOW_MIN and own_snow - alt_snow >= SNOW_GAIN
+
+
+def _snow_free_texture(tilbox, zoomlevel, provider, own_image):
+    """(code, image) of the same texture from an imagery_fallback provider
+    with clearly less snow than own_image, or None (#178).
+
+    A preview two levels lower (a sixteenth of the pieces) rules out most
+    candidates cheaply; the whole texture must then confirm it at the
+    asked level: no lower level enlarged (report.down_sample 0) and real
+    detail (mean, ENLARGED_DETAIL or more)."""
+    own_snow = snow_share(own_image)
+    if own_snow < SNOW_MIN:
+        return None
+    (x0, y0, x1, y1) = tilbox
+    # every provider's preview first, the least white confirmed first: the
+    # first that passes could have clouds where the next is clear
+    cands = []
+    for code in imagery_fallback:
+        alt = providers_dict.get(code)
+        if (alt is None or alt is provider
+                or alt.get("grid_type") != "webmercator"
+                or int(alt.get("max_zl", zoomlevel)) < zoomlevel
+                or not fallback_covers(alt, (x0 + x1) / 2, (y0 + y1) / 2,
+                                       zoomlevel)):
+            continue
+        prev_snow = 0.0
+        if zoomlevel >= 2 and not (x0 % 4 or y0 % 4 or (x1 - x0) % 4):
+            (ok, prev) = build_texture_from_tilbox(
+                (x0 // 4, y0 // 4, x1 // 4, y1 // 4), zoomlevel - 2, alt)
+            if UI.red_flag:
+                return None
+            prev_snow = snow_share(prev) if ok else 1.0
+            if not ok or not less_snow(own_snow, prev_snow):
+                continue
+        cands.append((prev_snow, len(cands), code, alt))
+    for (_, _, code, alt) in sorted(cands, key=lambda t: t[:2]):
+        report = ImageryReport()
+        (ok, image) = build_texture_from_tilbox(tilbox, zoomlevel, alt,
+                                                report=report)
+        if UI.red_flag:
+            return None
+        dc = _detail_and_contrast(image)
+        if (ok and report.down_sample == 0 and dc
+                and dc[0] >= ENLARGED_DETAIL
+                and less_snow(own_snow, snow_share(image))):
+            return (code, image)
+    return None
+
+
+def piece_details(image, pieces=16):
+    """pieces x pieces array of each piece's detail (as
+    _detail_and_contrast's: mean difference to its own half resolution)."""
+    g = numpy.asarray(image.convert("L"), dtype=numpy.float32)
+    (h, w) = g.shape
+    (h, w) = (h - h % (2 * pieces), w - w % (2 * pieces))
+    g = g[:h, :w]
+    half = g.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))
+    diff = numpy.abs(g - numpy.repeat(numpy.repeat(half, 2, 0), 2, 1))
+    return diff.reshape(pieces, h // pieces, pieces, w // pieces).mean(
+        axis=(1, 3))
+
+
+def land_pieces(tile_coords, til_x, til_y, zoomlevel):
+    """16 x 16 bool: the texture's pieces that are mostly land by the step 3
+    mesh (CF.all_water); None when the mesh is not known here."""
+    tris = CF.all_water.get(tile_coords)
+    if tris is None:
+        return None
+    water = CF.water_raster(tris, til_x, til_y, zoomlevel, 64)
+    if water is None:
+        return numpy.ones((16, 16), bool)
+    return water.reshape(16, 4, 16, 4).mean(axis=(1, 3)) < 0.2
+
+
+def _sharper_texture(tilbox, zoomlevel, provider, own_image, land):
+    """(code, image) of the same texture from a sharpest_candidates
+    provider whose land is clearly sharper than own_image's, or None
+    (#189). land: 16 x 16 bool, the texture's land pieces."""
+    if land is None or land.sum() < SHARP_LAND_MIN:
+        return None
+    d_own = piece_details(own_image)
+    own_land = float(numpy.median(d_own[land]))
+    if own_land >= SHARP_OWN_MAX:
+        return None
+    (x0, y0, x1, y1) = tilbox
+    if x1 - x0 != 16 or y1 - y0 != 16:
+        return None
+    cells = numpy.argwhere(land)
+    picks = cells[numpy.linspace(0, len(cells) - 1, SHARP_SAMPLE).astype(int)]
+    size = own_image.size[0] // 16
+    own_snow = snow_share(own_image)
+    session = requests.Session()
+    scored = []
+    for code in sharpest_candidates:
+        alt = providers_dict.get(code)
+        if (alt is None or alt is provider
+                or alt.get("grid_type") != "webmercator"
+                or int(alt.get("max_zl", zoomlevel)) < zoomlevel
+                or not fallback_covers(alt, (x0 + x1) / 2, (y0 + y1) / 2,
+                                       zoomlevel)):
+            continue
+        ratios = []
+        snow = []
+        for (j, i) in picks:
+            (ok, piece) = get_wmts_image(zoomlevel, x0 + i, y0 + j, alt,
+                                         session, fallback=False,
+                                         max_down_sample=0)
+            if UI.red_flag:
+                return None
+            if not ok:
+                break
+            if piece.size[0] != size:
+                piece = piece.resize((size, size), Image.Resampling.BICUBIC)
+            own_piece = own_image.crop((i * size, j * size, (i + 1) * size,
+                                        (j + 1) * size))
+            ratios.append(float(piece_details(piece, 1)[0, 0])
+                          / max(float(d_own[j, i]), 0.3))
+            snow.append(snow_share(piece) - snow_share(own_piece))
+        if len(ratios) < len(picks):
+            continue
+        r = float(numpy.median(ratios))
+        if r >= SHARP_GAIN and float(numpy.mean(snow)) <= SHARP_SNOW_MAX:
+            scored.append((-r, len(scored), code, alt))
+    for (_, _, code, alt) in sorted(scored):
+        report = ImageryReport()
+        (ok, image) = build_texture_from_tilbox(tilbox, zoomlevel, alt,
+                                                report=report)
+        if UI.red_flag:
+            return None
+        if not ok or report.down_sample:
+            continue
+        d = float(numpy.median(piece_details(image)[land]))
+        if (d >= SHARP_GAIN * 0.9 * own_land
+                and snow_share(image) <= own_snow + SHARP_SNOW_MAX):
+            return (code, image)
+    return None
+
+
+def snow_possible(tile_coords):
+    """False for a tile ("+26-078") within SNOW_LAT of the equator whose
+    mesh stays below SNOW_ALT (#191); True when not known."""
+    try:
+        lat = int(tile_coords[:3])
+    except (TypeError, ValueError):
+        return True
+    if lat >= SNOW_LAT or lat + 1 <= -SNOW_LAT:
+        return True
+    top = CF.max_altitude.get(tile_coords)
+    return top is None or top >= SNOW_ALT
+
+
+def winter_masks(a, any_hue=False):
+    """(white, shade) snow-like pixels of an RGB array (#179). white is
+    snow_share's test; shade is snow in the trees' shade, light grey with
+    a cool tint (min(RGB) > SHADE_MIN, saturation < SHADE_SAT, blue >=
+    green - 4) and not white. Under a forest the snow is mostly in shade:
+    a winter capture of +66+014's forest (14.14 E, 66.38 N, flown
+    2026-12-12) had 8-17% white pixels per piece (under PIECE_SNOW_MIN in
+    most of them), 16-38% with the shade, the summer forest around 2-4%.
+    Rock, gravel and glacier pass the shade test too; their pieces stay
+    because a fallback shows them the same. any_hue: without the cool
+    tint, for a fallback's pieces: Arc shows grey rock and shaded snow a
+    little warm (mauve, lilac), which the tint test missed, so that GO2's
+    rock and snowfields seemed to go (+66+014, 2026-12-12)."""
+    (mx, mn) = (a.max(axis=2), a.min(axis=2))
+    sat = (mx - mn) / numpy.maximum(mx, 1)
+    white = (mn > 170) & (sat < 0.15)
+    shade = (mn > SHADE_MIN) & (sat < SHADE_SAT) & ~white
+    if not any_hue:
+        shade &= a[..., 2] >= a[..., 1] - 4
+    return (white, shade)
+
+
+def piece_snow(image, pieces=16, px=64, kind="all", any_hue=False):
+    """pieces x pieces array of the snow share of each piece of image, on
+    a copy of px pixels per piece (at 32 px the snow between the trees
+    blurred into them): kind "white", "shade" (winter_masks) or "all"."""
+    small = image.convert("RGB").resize((pieces * px, pieces * px),
+                                        Image.Resampling.BOX)
+    (white, shade) = winter_masks(numpy.asarray(small, dtype=numpy.float32),
+                                  any_hue)
+    m = {"white": white, "shade": shade, "all": white | shade}[kind]
+    return m.reshape(pieces, px, pieces, px).mean(axis=(1, 3))
+
+
+def piece_winter_share(piece, any_hue=False):
+    """(white, shade) shares of one piece, measured as piece_snow does."""
+    return tuple(float(piece_snow(piece, pieces=1, kind=k,
+                                  any_hue=any_hue)[0, 0])
+                 for k in ("white", "shade"))
+
+
+def winter_gain(own, alt):
+    """True if a block's alternative pieces are clearly less wintry than
+    its own (#179), own and alt (white, shade) shares: PIECE_SNOW_GAIN
+    less white (snow patches, a white capture), or PIECE_SHADE_GAIN less
+    snow in shade and at most PIECE_SHADE_KEEP of it (a winter forest).
+    Late summer snow patches on a mountain, white, are swapped only with
+    the full white gain: with the shade's lower gain for them too, 161 of
+    +66+014's 359 textures had pieces swapped, half the mountain's patches
+    cut into a patchwork (2026-12-12). The shade gain also needs the
+    white snow to go (to PIECE_SHADE_KEEP of it, or PIECE_SHADE_WHITE):
+    a snowfield the fallback has too, its shade lilac and so not counted,
+    is the same snow in other light (+66+014, 16512_35440)."""
+    return (own[0] - alt[0] >= PIECE_SNOW_GAIN
+            or (own[1] - alt[1] >= PIECE_SHADE_GAIN
+                and alt[1] <= own[1] * PIECE_SHADE_KEEP
+                and alt[0] <= max(own[0] * PIECE_SHADE_KEEP,
+                                  PIECE_SHADE_WHITE)))
+
+
+def snow_blocks(grid):
+    """Blocks of snowy pieces inside snow-free ground (#179): connected
+    (4-neighbour) groups of pieces at PIECE_SNOW_MIN snow or more, of at
+    most PIECE_BLOCK_MAX pieces, whose ring (the pieces 8-adjacent to the
+    group, inside the texture, at least 3) has PIECE_RING_MAX snow or less
+    on average. A list of (block, ring), each a sorted list of (row, col).
+    A snowy mountain side has a snowy ring and is left alone: there the
+    whole-texture choice (#178) decides."""
+    (h, w) = grid.shape
+    cand = grid >= PIECE_SNOW_MIN
+    seen = numpy.zeros_like(cand)
+    out = []
+    for (r0, c0) in zip(*numpy.nonzero(cand)):
+        if seen[r0, c0]:
+            continue
+        (block, todo) = ([], [(int(r0), int(c0))])
+        seen[r0, c0] = True
+        while todo:
+            (r, c) = todo.pop()
+            block.append((r, c))
+            for (rr, cc) in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+                if 0 <= rr < h and 0 <= cc < w and cand[rr, cc] \
+                        and not seen[rr, cc]:
+                    seen[rr, cc] = True
+                    todo.append((rr, cc))
+        inside = set(block)
+        ring = sorted({(r + dr, c + dc) for (r, c) in block
+                       for dr in (-1, 0, 1) for dc in (-1, 0, 1)
+                       if 0 <= r + dr < h and 0 <= c + dc < w} - inside)
+        if (len(block) <= PIECE_BLOCK_MAX and len(ring) >= 3
+                and numpy.mean([grid[q] for q in ring]) <= PIECE_RING_MAX):
+            out.append((sorted(block), ring))
+    return out
+
+
+def _gauss_blur(a, sigma):
+    """a (2D or 3D, blurred over its first two axes) under a Gaussian of
+    sigma cells; edges repeat (numpy only)."""
+    r = int(3 * sigma) + 1
+    x = numpy.arange(-r, r + 1, dtype=numpy.float32)
+    k = numpy.exp(-x * x / (2 * sigma * sigma))
+    k /= k.sum()
+    pad = ((r, r), (r, r)) + ((0, 0),) * (a.ndim - 2)
+    a = numpy.pad(a, pad, mode="edge")
+    a = numpy.apply_along_axis(lambda v: numpy.convolve(v, k, "valid"), 0, a)
+    return numpy.apply_along_axis(lambda v: numpy.convolve(v, k, "valid"),
+                                  1, a)
+
+
+WATER_STD = 6.0  # water_cells: water is smooth (a cell's brightness spread
+# about 1 on +66+014's lake in GO2 and Arc); a snowy forest's dark cells
+# have the colour of Arc's teal lake but a spread of 23-32
+
+
+def cell_stats(a, cells):
+    """(means, spreads) of a float RGB array cut into cells x cells: the
+    RGB mean and the standard deviation of the brightness of each cell."""
+    (H, W) = a.shape[:2]
+    (sy, sx) = (H // cells, W // cells)
+    b = a[:sy * cells, :sx * cells].reshape(cells, sy, cells, sx, 3)
+    return (b.mean(axis=(1, 3)), b.mean(axis=4).std(axis=(1, 3)))
+
+
+def water_cells(means, spreads):
+    """Where cells (cell_stats) look like water: dark, blue over red, not
+    shaded snow, smooth. GO2's lakes are navy, Arc's teal."""
+    (mx, mn) = (means.max(axis=2), means.min(axis=2))
+    (r, g, b) = (means[..., 0], means[..., 1], means[..., 2])
+    return ((mx < 130) & (mn < 80) & (b > r + 12) & (b >= g - 12)
+            & (spreads < WATER_STD))
+
+
+def other_water(own, alt, cells=16):
+    """Share of a piece's cells (cells x cells) that are water in one of
+    own and alt (RGB images of one piece) and not in the other."""
+    def wet(im):
+        return water_cells(*cell_stats(numpy.asarray(
+            im.convert("RGB"), dtype=numpy.float32), cells))
+    return float(numpy.mean(wet(own) != wet(alt)))
+
+
+def ring_field(own, alt, block, have, cells=8):
+    """alt (float RGB array of a region of whole pieces) with the colour
+    difference to own, measured where both show snow-free ground outside
+    the block and spread smoothly into it, added (#179); None if there is
+    no such ground. block, have: bool arrays per piece (in the block; alt
+    has that piece). One correction cell is 1/cells of a piece; the
+    difference is filled in from ever wider Gaussians (0.7 to 6 pieces),
+    so the colour leans on the nearest ground and a gradient across the
+    block stays one. A single gain per block left rectangles of another
+    tint on +66+014's mountains (2026-12-11)."""
+    (h, w) = block.shape
+    (H, W) = own.shape[:2]
+    (sy, sx) = (H // (h * cells), W // (w * cells))
+
+    def low(a):
+        return a.reshape(h * cells, sy, w * cells, sx, 3).mean(axis=(1, 3))
+
+    def spread(a):
+        return a.mean(axis=2).reshape(h * cells, sy, w * cells, sx).std(
+            axis=(1, 3))
+
+    def not_ground(a, spread):
+        # snow, shaded snow (winter_masks' tests on cell means) and water:
+        # their difference between two captures is no colour shift of the
+        # ground. Water is dark and blue over red; at a lake on +66+014
+        # GO2's navy against Arc's teal (green -48) made the land pink.
+        (mx, mn) = (a.max(axis=2), a.min(axis=2))
+        sat = (mx - mn) / numpy.maximum(mx, 1)
+        (g, b) = (a[..., 1], a[..., 2])
+        white = (mn > 170) & (sat < 0.15)
+        shade = (mn > SHADE_MIN) & (sat < SHADE_SAT) & (b >= g - 4)
+        return white | shade | water_cells(a, spread)
+
+    (ol, al) = (low(own), low(alt))
+    ground = numpy.repeat(numpy.repeat(have & ~block, cells, 0), cells, 1)
+    valid = ground & ~not_ground(ol, spread(own)) & \
+        ~not_ground(al, spread(alt))
+    if not valid.any():
+        return None
+    weight = valid.astype(numpy.float32)
+    diff = (ol - al) * weight[..., None]
+    field = numpy.zeros_like(diff)
+    filled = numpy.zeros(weight.shape, dtype=bool)
+    for sigma in (0.7, 1.5, 3.0, 6.0):
+        (bw, bd) = (_gauss_blur(weight, sigma * cells),
+                    _gauss_blur(diff, sigma * cells))
+        ok = (bw > 0.05) & ~filled
+        field[ok] = bd[ok] / bw[ok, None]
+        filled |= ok
+    field[~filled] = (diff.sum(axis=(0, 1)) / weight.sum())
+    up = numpy.stack([numpy.asarray(
+        Image.fromarray(field[..., k], "F").resize(
+            (W, H), Image.Resampling.BICUBIC)) for k in range(3)], axis=-1)
+    return alt + up
+
+
+def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
+    """Replace the snow blocks of big_image (snow_blocks) by the pieces of
+    the first imagery_fallback provider that has them all at this very
+    level, with real detail and PIECE_SNOW_GAIN less snow, colour matched
+    by ring_field on the pieces around the block (#179). Returns
+    {code: number of pieces pasted}."""
+    (x0, y0, x1, y1) = tilbox
+    (nx, ny) = (x1 - x0, y1 - y0)
+    size = provider.get("tile_size", 256)
+    if big_image.size != (nx * size, ny * size):
+        return {}
+    if nx != ny:
+        return {}
+    white_g = piece_snow(big_image, pieces=nx, kind="white")
+    shade_g = piece_snow(big_image, pieces=nx, kind="shade")
+    grid = white_g + shade_g
+    used = {}
+    alts = [providers_dict[c] for c in imagery_fallback
+            if c in providers_dict and providers_dict[c] is not provider
+            and providers_dict[c].get("grid_type") == "webmercator"
+            and providers_dict[c].get("tile_size", 256) == size
+            and int(providers_dict[c].get("max_zl", zoomlevel)) >= zoomlevel
+            and fallback_covers(providers_dict[c], (x0 + x1) / 2,
+                                (y0 + y1) / 2, zoomlevel)]
+    if not alts:
+        return {}
+    session = texture_session(4)
+    try:
+        for (block, ring) in snow_blocks(grid):
+            # every provider's pieces first, the least white tried first:
+            # the first good one could have a cloud or its own snow where
+            # the next had clear ground (snow_share counts clouds too)
+            cands = []
+            for alt in alts:
+                if UI.red_flag:
+                    return used
+                (got, complete) = ({}, True)
+                for (r, c) in block:
+                    (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt,
+                                              session, fallback=False,
+                                              max_down_sample=0)
+                    if not ok or not has_detail(im):
+                        complete = False
+                        break
+                    own_piece = big_image.crop((c * size, r * size,
+                                                (c + 1) * size,
+                                                (r + 1) * size))
+                    # water where the texture has none, or the other way
+                    # round: another capture of the shore, not of the snow
+                    if other_water(own_piece, im) > PIECE_WATER_DIFF:
+                        continue
+                    got[(r, c)] = im.convert("RGB")
+                if not complete or not got:
+                    continue
+                # the fallback's shade in any hue: its grey rock and
+                # shaded snow are warmer than GO2's (winter_masks)
+                shares = [piece_winter_share(im, any_hue=True)
+                          for im in got.values()]
+                alt_snow = tuple(float(numpy.mean(v)) for v in zip(*shares))
+                # the gain on the pieces taken
+                own_snow = tuple(float(numpy.mean([g[q] for q in got]))
+                                 for g in (white_g, shade_g))
+                if winter_gain(own_snow, alt_snow):
+                    cands.append((sum(alt_snow), len(cands), alt, got))
+            for (_, _, alt, got) in sorted(cands, key=lambda t: t[:2]):
+                if UI.red_flag:
+                    return used
+                # Ring pieces the capture reaches a few pixels into (its
+                # border is not on the piece grid) go too: left, they were
+                # thin white lines and corners beside the block (+66+014).
+                for (r, c) in ring:
+                    own_piece = big_image.crop((c * size, r * size,
+                                                (c + 1) * size, (r + 1) * size))
+                    if snow_share(own_piece) < PIECE_EDGE_SNOW:
+                        continue
+                    (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt,
+                                              session, fallback=False,
+                                              max_down_sample=0)
+                    if ok and has_detail(im) and \
+                            other_water(own_piece, im) <= PIECE_WATER_DIFF:
+                        got[(r, c)] = im.convert("RGB")
+                # the region: the pieces taken and one piece more
+                rs = [r for (r, _) in got]
+                cs = [c for (_, c) in got]
+                (r0, r1) = (max(min(rs) - 1, 0), min(max(rs) + 2, ny))
+                (c0, c1) = (max(min(cs) - 1, 0), min(max(cs) + 2, nx))
+                box = (c0 * size, r0 * size, c1 * size, r1 * size)
+                own = numpy.asarray(big_image.crop(box), dtype=numpy.float32)
+                alt_a = own.copy()
+                in_block = numpy.zeros((r1 - r0, c1 - c0), dtype=bool)
+                have = numpy.zeros_like(in_block)
+                for r in range(r0, r1):
+                    for c in range(c0, c1):
+                        im = got.get((r, c))
+                        if im is None:
+                            (ok, im) = get_wmts_image(
+                                zoomlevel, x0 + c, y0 + r, alt, session,
+                                fallback=False, max_down_sample=0)
+                            if not ok:
+                                continue
+                        else:
+                            in_block[r - r0, c - c0] = True
+                        have[r - r0, c - c0] = True
+                        alt_a[(r - r0) * size:(r - r0 + 1) * size,
+                              (c - c0) * size:(c - c0 + 1) * size] = \
+                            numpy.asarray(im.convert("RGB"),
+                                          dtype=numpy.float32)
+                matched = ring_field(own, alt_a, in_block, have)
+                if matched is None:
+                    continue
+                matched = matched.clip(0, 255).round().astype(numpy.uint8)
+                for (r, c) in got:
+                    (py, px) = ((r - r0) * size, (c - c0) * size)
+                    big_image.paste(
+                        Image.fromarray(matched[py:py + size, px:px + size]),
+                        (c * size, r * size))
+                used[alt["code"]] = used.get(alt["code"], 0) + len(got)
+                break
+    finally:
+        session.close()
+    return used
+
+
 def _max_threads(provider):
     return int(provider["max_threads"]) if "max_threads" in provider else 16
 
@@ -1984,7 +2655,14 @@ def download_jpeg_ortho(
     zoomlevel,
     provider_code,
     super_resol_factor=1,
+    tile_coords=None,
 ):
+    # tile_coords ("+66+014"): the tile whose records (#178, #185, #189)
+    # this texture goes to. The JPG's folder names it only for "normal"
+    # imagery_dir providers: a "grouped" one (Arc, Arc@, BI) keeps its JPGs
+    # in the 10 x 10 degree block's folder.
+    if tile_coords is None:
+        tile_coords = Path(file_dir).parent.name
     provider = providers_dict[provider_code]
     if ("super_resol_factor" in provider) and (super_resol_factor == 1):
         super_resol_factor = int(provider["super_resol_factor"])
@@ -2002,6 +2680,33 @@ def download_jpeg_ortho(
         (success, big_image) = build_texture_from_tilbox(
             tilbox_mod, zoomlevel + zoom_shift, provider, report=report
         )
+        if (snow_free_imagery and success and not UI.red_flag
+                and snow_possible(tile_coords)):
+            alt = _snow_free_texture(tilbox_mod, zoomlevel + zoom_shift,
+                                     provider, big_image)
+            if alt:
+                # The whole texture is the other provider's now: what the
+                # own provider's pieces lacked no longer matters.
+                (code, big_image) = alt
+                report = ImageryReport()
+                snow_free_imgs.setdefault(
+                    tile_coords, {})[file_name] = code
+            elif not UI.red_flag:
+                used = _snow_free_pieces(big_image, tilbox_mod,
+                                         zoomlevel + zoom_shift, provider)
+                if used:
+                    snow_free_pieces.setdefault(
+                        tile_coords, {})[file_name] = used
+        if (sharpest_imagery and success and not UI.red_flag
+                and file_name not in snow_free_imgs.get(tile_coords, {})):
+            alt = _sharper_texture(
+                tilbox_mod, zoomlevel + zoom_shift, provider, big_image,
+                land_pieces(tile_coords, tilbox_mod[0], tilbox_mod[1],
+                            zoomlevel + zoom_shift))
+            if alt:
+                (code, big_image) = alt
+                report = ImageryReport()
+                sharper_imgs.setdefault(tile_coords, {})[file_name] = code
     # if not we are in the world of epsg:3857 bboxes
     else:
         [latmax, lonmin] = GEO.gtile_to_wgs84(til_x_left, til_y_top, zoomlevel)
@@ -2017,7 +2722,6 @@ def download_jpeg_ortho(
     # if stop flag we do not wish to imprint a white texture
     if UI.red_flag:
         return 0
-    tile_coords = Path(file_dir).parent.name
     if not success:
         UI.lvprint(
             1,
@@ -2062,6 +2766,7 @@ def download_jpeg_ortho(
             e,
         )
         return 0
+    downloaded_imgs.setdefault(tile_coords, set()).add(file_name)
     return 1
 
 
@@ -2135,7 +2840,8 @@ def build_jpeg_ortho(
                         + ")",
                     )
                     if not download_jpeg_ortho(
-                        true_file_dir, true_file_name, *true_texture_attributes
+                        true_file_dir, true_file_name, *true_texture_attributes,
+                        tile_coords=FNAMES.short_latlon(tile.lat, tile.lon),
                     ):
                         return 0
                 else:
@@ -2203,7 +2909,8 @@ def build_jpeg_ortho(
         if not os.path.isfile(os.path.join(file_dir, file_name)):
             UI.vprint(1, "   Downloading missing orthophoto " + file_name)
             if not download_jpeg_ortho(
-                file_dir, file_name, *texture_attributes
+                file_dir, file_name, *texture_attributes,
+                tile_coords=FNAMES.short_latlon(tile.lat, tile.lon),
             ):
                 return 0
         else:
@@ -2468,6 +3175,9 @@ def combine_textures(tile, til_x_left, til_y_top, zoomlevel, provider_code):
             tile.lat, tile.lon, true_zl, providers_dict[rlayer["layer_code"]]
         )
         true_im = Image.open(os.path.join(true_file_dir, true_file_name))
+        true_im = _remove_watermarks(tile, true_im,
+                                     providers_dict[rlayer["layer_code"]],
+                                     true_file_name)
         UI.vprint(2, "Imprinting for provider", rlayer, til_x_left, til_y_top)
         true_im = color_transform(true_im, rlayer["color_code"])
         if rlayer["priority"] == "mask" and tile.sea_texture_blur:
@@ -2529,6 +3239,9 @@ def combine_textures(tile, til_x_left, til_y_top, zoomlevel, provider_code):
             tile.lat, tile.lon, true_zl, providers_dict[rlayer["layer_code"]]
         )
         true_im = Image.open(os.path.join(true_file_dir, true_file_name))
+        true_im = _remove_watermarks(tile, true_im,
+                                     providers_dict[rlayer["layer_code"]],
+                                     true_file_name)
         UI.vprint(2, "Imprinting for provider", rlayer, til_x_left, til_y_top)
         true_im = color_transform(true_im, rlayer["color_code"])
         if rlayer["priority"] == "mask" and tile.sea_texture_blur:
@@ -2574,7 +3287,219 @@ def combine_textures(tile, til_x_left, til_y_top, zoomlevel, provider_code):
     return big_image
 
 
+def _lake_seams(tile, big_image, til_x_left, til_y_top, zoomlevel):
+    """big_image with GO2's capture seams on its inland water levelled out
+    (#183), or as it was when the setting is off, there is no seam or the
+    step's DSF build gave no triangles (a texture converted outside step
+    3)."""
+    if not lake_seams:
+        return big_image
+    tris = CF.inland_water.get(FNAMES.short_latlon(tile.lat, tile.lon))
+    size = SEAMS.WORK_PX
+    water = CF.water_raster(tris, til_x_left, til_y_top, zoomlevel, size)
+    if water is None:
+        return big_image
+    # the lake goes on beyond the tile's border as at the border (the tile
+    # knows only its own water): no shore there, and the pieces that go on
+    # into the next tile are faded out at the border (SEAMS._border_fade)
+    water = CF.beyond_tile(water, tile.lat, tile.lon, til_x_left, til_y_top,
+                           zoomlevel, 16)
+    n = big_image.size[0]
+    inside = CF.tile_box(n, tile.lat, tile.lon, til_x_left, til_y_top,
+                         zoomlevel, 16)
+    (lat, _) = GEO.gtile_to_wgs84(til_x_left + 8, til_y_top + 8, zoomlevel)
+    m_px = GEO.webmercator_pixel_size(lat, zoomlevel) * 4096 / n
+    alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
+    out = SEAMS.level_seams(big_image.convert("RGB"), water, m_px, inside)
+    if out is big_image or alpha is None:
+        return out
+    out.putalpha(alpha)
+    return out
+
+
+def _sea_seams(tile, big_image, til_x_left, til_y_top, zoomlevel):
+    """big_image with GO2's capture seams on its sea levelled out (#192),
+    or as it was when the setting is off, there is no seam or the step's
+    DSF build gave no triangles (a texture converted outside step 3)."""
+    if not sea_seams:
+        return big_image
+    coords = FNAMES.short_latlon(tile.lat, tile.lon)
+    size = SEAMS.WORK_PX
+    water = CF.water_raster(CF.all_water.get(coords), til_x_left, til_y_top,
+                            zoomlevel, size)
+    if water is None:
+        return big_image
+    # inland water is lake_seams' (#183): the sea is all water but that
+    inland = CF.water_raster(CF.inland_water.get(coords), til_x_left,
+                             til_y_top, zoomlevel, size)
+    if inland is not None:
+        water = numpy.clip(water - inland, 0, 1)
+        if not water.any():
+            return big_image
+    # the sea goes on beyond the tile's border as at the border: no shore
+    # there (the tile knows only its own water)
+    water = CF.beyond_tile(water, tile.lat, tile.lon, til_x_left, til_y_top,
+                           zoomlevel, 16)
+    n = big_image.size[0]
+    (lat, _) = GEO.gtile_to_wgs84(til_x_left + 8, til_y_top + 8, zoomlevel)
+    m_px = GEO.webmercator_pixel_size(lat, zoomlevel) * 4096 / n
+    alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
+    out = SEA_SEAMS.level_seams(big_image.convert("RGB"), water, m_px,
+                                ice=snow_possible(coords))
+    if out is big_image or alpha is None:
+        return out
+    out.putalpha(alpha)
+    return out
+
+
+def _lake_fade(tile, big_image, til_x_left, til_y_top, zoomlevel):
+    """big_image with its inland water faded (#181), or as it was when the
+    setting is off, the texture has no inland water or the step's DSF build
+    gave no triangles (a texture converted outside step 3)."""
+    if not lake_fade:
+        return big_image
+    tris = CF.inland_water.get(FNAMES.short_latlon(tile.lat, tile.lon))
+    # 1024 px for the texture and 128 (2 ZL tiles, > 3 sigma of the shore
+    # blur) of the ground around it on each side
+    water = CF.water_raster(tris, til_x_left - 2, til_y_top - 2, zoomlevel,
+                            1280, span=20)
+    if water is None or not water[128:1152, 128:1152].any():
+        return big_image
+    water = CF.beyond_tile(water, tile.lat, tile.lon, til_x_left - 2,
+                           til_y_top - 2, zoomlevel, 20)
+    # the water colour from the 3x3 reference pieces around the texture,
+    # so that it is the same on both sides of a texture border
+    ref3 = colour_reference3(tile, til_x_left, til_y_top, zoomlevel,
+                             "lake_fade")
+    (lat, _) = GEO.gtile_to_wgs84(til_x_left + 8, til_y_top + 8, zoomlevel)
+    m_px = GEO.webmercator_pixel_size(lat, zoomlevel)
+    # 768 px for 48 ZL tiles: 16 texture pixels each
+    water3 = CF.beyond_tile(CF.water_raster(tris, til_x_left - 16,
+                            til_y_top - 16, zoomlevel, 768, span=48),
+                            tile.lat, tile.lon, til_x_left - 16,
+                            til_y_top - 16, zoomlevel, 48,
+                            reach=CF.BEYOND_M / (16 * m_px))
+    inside = CF.tile_box(ref3.size[0], tile.lat, tile.lon, til_x_left - 16,
+                         til_y_top - 16, zoomlevel, 48)
+    (colour, known) = CF.water_colour(ref3, water3, m_px, inside)
+    alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
+    out = CF.lake_fade(big_image.convert("RGB"), colour, water, m_px,
+                       margin=128, known=known)
+    if alpha is not None:
+        out.putalpha(alpha)
+    return out
+
+
 ################################################################################
+
+def colour_reference(tile, til_x_left, til_y_top, zoomlevel):
+    """COLOUR_REF's image of a texture's ground, or None. Its piece at
+    zoomlevel - 4 (or at its max_zl, cropped) is kept on disk: a texture
+    converted again (refresh, step 3 again) needs no download."""
+    ref = providers_dict.get(COLOUR_REF)
+    if ref is None or zoomlevel < 4:
+        return None
+    ref_zl = min(zoomlevel - 4, int(ref.get("max_zl", zoomlevel - 4)))
+    shift = zoomlevel - ref_zl
+    (x, y) = (til_x_left >> shift, til_y_top >> shift)
+    file_dir = FNAMES.jpeg_file_dir_from_attributes(tile.lat, tile.lon,
+                                                    ref_zl, ref)
+    path = os.path.join(file_dir, "ref_" + FNAMES.jpeg_file_name_from_attributes(
+        x, y, ref_zl, COLOUR_REF))
+    try:
+        image = Image.open(path)
+        image.load()
+    except (OSError, ValueError):
+        (ok, image) = get_wmts_image(ref_zl, x, y, ref, texture_session(1),
+                                     fallback=False, max_down_sample=0)
+        if not ok:
+            return None
+        os.makedirs(file_dir, exist_ok=True)
+        tmp = FNAMES.temp_path_for(path)
+        image.convert("RGB").save(tmp, quality=92)
+        FNAMES.finish_temp_file(tmp, path)
+    if shift == 4:
+        return image
+    # the texture is a part of the piece: its 16 tiles at zoomlevel
+    n = image.size[0] / 2 ** shift
+    (px, py) = ((til_x_left - (x << shift)) * n, (til_y_top - (y << shift)) * n)
+    return image.crop((round(px), round(py), round(px + 16 * n),
+                       round(py + 16 * n)))
+
+
+def colour_reference3(tile, til_x_left, til_y_top, zoomlevel, why):
+    """The 3 x 3 mosaic of COLOUR_REF's images around a texture (each kept
+    on disk, shared by the neighbours); OSError if one is missing."""
+    ref3 = None
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            ref = colour_reference(tile, til_x_left + 16 * dx,
+                                   til_y_top + 16 * dy, zoomlevel)
+            if ref is None:
+                raise OSError(f"no {COLOUR_REF} colour reference ({why})")
+            if ref3 is None:
+                n = ref.size[0]
+                ref3 = Image.new("RGB", (3 * n, 3 * n))
+            ref3.paste(ref.convert("RGB").resize((n, n)),
+                       ((dx + 1) * n, (dy + 1) * n))
+    return ref3
+
+
+def _neighbour_images(tile, til_x_left, til_y_top, zoomlevel, provider_code):
+    """{(dx, dy): the 8 neighbour textures' cached JPGs, small, or None
+    where not on disk} for the colour field (#180). Step 3 converts once
+    all its downloads are done (O4_Tile_Utils), so inside a tile every
+    neighbour is there; past the tile's edge only if cached."""
+    provider = providers_dict.get(provider_code)
+    out = {}
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if (dx, dy) == (0, 0):
+                continue
+            out[(dx, dy)] = None
+            if provider is None:
+                continue
+            (x, y) = (til_x_left + 16 * dx, til_y_top + 16 * dy)
+            path = os.path.join(
+                FNAMES.jpeg_file_dir_from_attributes(tile.lat, tile.lon,
+                                                     zoomlevel, provider),
+                FNAMES.jpeg_file_name_from_attributes(x, y, zoomlevel,
+                                                      provider_code))
+            try:
+                im = Image.open(path)
+                im.draft("RGB", (CF.STAT_PX * 2, CF.STAT_PX * 2))
+                out[(dx, dy)] = im.convert("RGB")
+            except (OSError, ValueError):
+                pass
+    return out
+
+
+def _colour_field(tile, big_image, til_x_left, til_y_top, zoomlevel,
+                  provider_code=None):
+    """big_image with the colour field applied (#180), or as it was when
+    the setting is off or nothing could be compared (snow, ice).
+
+    Worked out with the neighbour textures (their cached JPGs) and the
+    reference around, so that textures meet without a step.
+
+    Without the reference the conversion fails (OSError): a texture in its
+    own colour among corrected ones is the patch this removes, and a DDS
+    on disk is not converted again by a rerun of step 3, a failed one is.
+    """
+    if not colour_field:
+        return big_image
+    ref3 = colour_reference3(tile, til_x_left, til_y_top, zoomlevel,
+                             "colour_field")
+    neighbours = _neighbour_images(tile, til_x_left, til_y_top, zoomlevel,
+                                   provider_code)
+    alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
+    out = CF.apply(big_image.convert("RGB"), ref3, neighbours)
+    if out is None:
+        return big_image
+    if alpha is not None:
+        out.putalpha(alpha)
+    return out
+
 
 def _imprint_mask(tile, big_image, mask_im, til_x_left, til_y_top,
                   zoomlevel, type):
@@ -2678,6 +3603,14 @@ def convert_texture(
         big_image = combine_textures(
             tile, til_x_left, til_y_top, zoomlevel, provider_code
         )
+        big_image = _sea_seams(tile, big_image, til_x_left, til_y_top,
+                               zoomlevel)
+        big_image = _lake_seams(tile, big_image, til_x_left, til_y_top,
+                                zoomlevel)
+        big_image = _colour_field(tile, big_image, til_x_left, til_y_top,
+                                  zoomlevel, provider_code)
+        big_image = _lake_fade(tile, big_image, til_x_left, til_y_top,
+                               zoomlevel)
         if masked_texture:
             UI.vprint(2, "      Applying alpha mask directly to orthophoto.")
             big_image = _imprint_mask(tile, big_image, mask_im, til_x_left,
@@ -2707,14 +3640,29 @@ def convert_texture(
     # color correction is required.
     elif (
         providers_dict[provider_code]["color_filters"] != "none"
-    ) or masked_texture:
+    ) or masked_texture or colour_field or lake_fade or lake_seams or (
+        sea_seams
+    ) or (
+        remove_watermarks and has_watermark(providers_dict[provider_code])
+    ):
         big_image = Image.open(
             os.path.join(file_dir, jpeg_file_name), "r"
         ).convert("RGB")
+        big_image = _remove_watermarks(tile, big_image,
+                                       providers_dict[provider_code],
+                                       jpeg_file_name)
         if providers_dict[provider_code]["color_filters"] != "none":
             big_image = color_transform(
                 big_image, providers_dict[provider_code]["color_filters"]
             )
+        big_image = _sea_seams(tile, big_image, til_x_left, til_y_top,
+                               zoomlevel)
+        big_image = _lake_seams(tile, big_image, til_x_left, til_y_top,
+                                zoomlevel)
+        big_image = _colour_field(tile, big_image, til_x_left, til_y_top,
+                                  zoomlevel, provider_code)
+        big_image = _lake_fade(tile, big_image, til_x_left, til_y_top,
+                               zoomlevel)
         if masked_texture:
             UI.vprint(2, "      Applying alpha mask directly to orthophoto.")
             big_image = _imprint_mask(tile, big_image, mask_im, til_x_left,
