@@ -46,6 +46,10 @@ overpass_primary_tries = 2
 overpass_primary_retry_wait = 10  # seconds between them
 overpass_skip_after = 3
 overpass_skip_time = 900  # seconds
+# Probation (the next failure skips again at once) lasts this long after
+# the skip: DE, skipped on 2026-12-07, was still on it a week later, and
+# the first HTTP 502 of a batch left every layer without a server.
+overpass_probation_time = 3600  # seconds
 OVERPASS_HEALTH_FILE = ".overpass_health.json"  # in OSM_data, shared
 # A downloaded layer whose data (osm_base) is older than this many days is
 # logged with its server and date: FR was a month behind on 2026-11-11.
@@ -966,7 +970,7 @@ def _server_order(server_keys, shuffle=True) -> list:
     return keys
 
 
-# Kinds of failed requests (#83). DOWN: no connection, HTTP 401/403/429/5xx - the
+# Kinds of failed requests (#83). DOWN: no connection, HTTP 401/403/5xx - the
 # server is unavailable, a smaller request would fail the same way. TIMEOUT:
 # connected but no answer in time - overloaded, or the request was too big.
 # SIZE: the server answered that it could not do the request (a <remark>,
@@ -977,6 +981,9 @@ def _server_order(server_keys, shuffle=True) -> list:
 # server's database is mid-update; neither skips the server (its other
 # answers may be fine) nor falls back per query (same database).
 DOWN, TIMEOUT, SIZE, BROKEN = "down", "timeout", "size", "broken"
+# HTTP 429: the server works but asks us to wait; it is not counted toward
+# skipping it (DE's 429 between good answers left it out for 15 minutes)
+RATE = "rate"
 
 _NODE_ID = re.compile(rb'<node id=["\'](-?\d+)')
 _ND_REF = re.compile(rb'<nd ref=["\'](-?\d+)')
@@ -1074,8 +1081,9 @@ def _record_server(url, failed):
     """Record a request's result; True when the server starts being skipped.
 
     overpass_skip_after DOWN/TIMEOUT failures in a row (from any process)
-    skip it for overpass_skip_time; afterwards it is on probation: the next
-    failure skips it again at once, a success clears it.
+    skip it for overpass_skip_time; afterwards it is on probation for
+    overpass_probation_time: the next failure skips it again at once, a
+    success clears it.
     """
     now = time.time()
 
@@ -1090,6 +1098,9 @@ def _record_server(url, failed):
             return (False, True)
         if entry.get("skip_until", 0) > now:
             return (False, False)  # another process skipped it meanwhile
+        if (entry.get("probation")
+                and entry.get("skip_until", 0) + overpass_probation_time < now):
+            entry = {}  # an old skip: this failure is a first one
         fails = entry.get("fails", 0) + 1
         if entry.get("probation") or fails >= overpass_skip_after:
             health[url] = {"fails": 0, "skip_until": now + overpass_skip_time,
@@ -1206,7 +1217,7 @@ def _overpass_request(session, key, url, timeout):
                 retry_after = int(r.headers.get("Retry-After", 0))
             except ValueError:
                 retry_after = 0
-            return (0, DOWN, "HTTP 429",
+            return (0, RATE, "HTTP 429",
                     max(retry_after, overpass_rate_limit_wait))
         # 401/403: the server refuses us (FR since 2026-11: "only available
         # to white-listed usages"); a smaller request is refused the same.
