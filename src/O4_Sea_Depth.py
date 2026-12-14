@@ -28,6 +28,17 @@ colour is a clear water's (CLEAR_SAT, GREEN_BLUE over COLOUR_SIGMA_M):
 saturated turquoise to green, which GO2's grey placeholder pieces, haze
 and its blue-violet deep water are not (the lab build of +26-078,
 2026-12-13, kept them on ETOPO's shallows).
+
+The photo is trusted only within PHOTO_LAT of the equator: glacial silt
+makes cold fjords turquoise (Ranfjord, +66+013; Greenland's fjord heads),
+and there the photo test kept GO2's capture seams over deep water, the
+patches #173 removed (overnight review, 2026-12-13: 9 northern tiles, up
+to 87% of a texture's offshore water kept). Clear tropical and
+Mediterranean shallows lie within it; north and south of it only ETOPO
+says where the sea is shallow (good surveys in Norway and Iceland), still
+where the photo's colour is a clear water's: ETOPO's 460 m cells count a
+narrow fjord as land, and without that test the whole fjord kept its
+photo.
 """
 import math
 import os
@@ -60,6 +71,7 @@ GREEN_BLUE = (-15.0, -5.0)  # and green - blue (turquoise to green, not
 COLOUR_SIGMA_M = 25.0     # its colour smoothed over this (a wider blur
 # let a grey placeholder's border pass as turquoise)
 LUMA = numpy.array([0.299, 0.587, 0.114], numpy.float32)
+PHOTO_LAT = 40.0  # the photo test only for tiles nearer the equator
 PX_PER_DEG = 240
 MARGIN_DEG = 0.25  # textures and their fade reach beyond the tile's edge
 
@@ -79,6 +91,11 @@ def etopo_name(lat, lon):
     left = 15 * math.floor(lon / 15)
     return "{}{:02d}{}{:03d}".format("N" if top >= 0 else "S", abs(top),
                                      "E" if left >= 0 else "W", abs(left))
+
+
+def photo_trusted(tile_lat):
+    """True if the photo may say where the sea is shallow (PHOTO_LAT)."""
+    return abs(tile_lat + 0.5) < PHOTO_LAT
 
 
 def _bounds(lat, lon):

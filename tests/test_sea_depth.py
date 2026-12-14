@@ -187,3 +187,44 @@ def test_preview_decides_offshore_mask(clean, monkeypatch):
     DEPTH._grids[(25, -78)] = _grid(25, -78, 3000.0, 3000.0)
     asked.clear()
     assert XPW.fade_only_mask(tile, 18544, 27776, 16, "T") is None and not asked
+
+
+def test_photo_not_trusted_in_cold_water(clean, monkeypatch):
+    """Glacial silt makes northern fjords turquoise (Ranfjord, +66+013): the
+    photo test took them for a bank and kept GO2's capture seams over deep
+    water. North of PHOTO_LAT only ETOPO keeps the photo (overnight review,
+    2026-12-13)."""
+    from PIL import Image
+    DEPTH._grids[(66, 13)] = _grid(66, 13, 200.0, 200.0)
+    monkeypatch.setattr(XPW, "water_map", lambda lat, lon, srcs=None: numpy.ones((1, 1, 3)))
+    monkeypatch.setattr(XPW, "map_colours", lambda wmap, la, lo, lat, lon: numpy.full(
+        (len(lat), len(lon), 3), XP_DEEP, numpy.float32))
+    mask = Image.new("L", (64, 64), 0)
+    img = Image.new("RGB", (256, 256), COLOURS["turquoise bank"])
+    out = numpy.asarray(XPW.blend_water_colour(img, mask, 66, 13, 35216, 16384, 16), float)
+    assert numpy.abs(out - COLOURS["turquoise bank"]).mean() > 30  # faded
+    # ETOPO's shallows still keep it there
+    DEPTH._grids[(66, 13)] = _grid(66, 13, 3.0, 3.0)
+    out = numpy.asarray(XPW.blend_water_colour(img, mask, 66, 13, 35216, 16384, 16), float)
+    assert numpy.abs(out - COLOURS["turquoise bank"]).mean() < 10
+
+
+def test_no_preview_in_cold_water(clean, monkeypatch):
+    import O4_Imagery_Utils as IMG
+    DEPTH._grids[(66, 13)] = _grid(66, 13, 200.0, 200.0)
+    tile = types.SimpleNamespace(water_tech="XP12", imprint_masks_to_dds=True,
+                                 lat=66, lon=13, mask_zl=16)
+    monkeypatch.setattr(XPW, "water_map", lambda lat, lon, srcs=None: numpy.ones((1, 1, 3)))
+    monkeypatch.setattr(XPW, "shore_fade", lambda *a, **k: None)
+    monkeypatch.setattr(IMG, "providers_dict", {"T": {"code": "T", "grid_type": "webmercator"}})
+    asked = []
+    monkeypatch.setattr(IMG, "get_wmts_image", lambda *a, **k: asked.append(a) or (0, None))
+    assert XPW.fade_only_mask(tile, 35216, 16384, 16, "T") is None
+    assert not asked
+
+
+@pytest.mark.parametrize("lat,trusted", [(25, True), (35, True), (-39, True),
+                                         (40, False), (-41, False), (66, False)])
+def test_photo_trusted_latitudes(lat, trusted):
+    assert DEPTH.photo_trusted(lat) == trusted
+
