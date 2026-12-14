@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #199). An open one is listed under
+- New issues are numbered on (next: #202). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   1232 tests on dev a33ca19 with #198). `tests/conftest.py` switches
+   1237 tests on dev d6153c8 with #201). `tests/conftest.py` switches
    to an empty temp folder before any O4 module is imported, so tests
    never touch the user's data. Run them before every commit; add a test
    before changing a pure function; new tests should fail on dev where
@@ -270,11 +270,34 @@ something.
   tile's current DSF no longer uses; --apply only with the user's OK);
   it stops before the next chunk on a failed tile, a flagged tile or an
   abnormal end. Summary: `batches\run_chunks.summary.log`.
+  `-SoftRefresh` adds `tools\refresh_soft_imagery.py <list> --apply`
+  after refresh_pre117 (F1, #199; off unless given).
 - `keep_dsf_backup` is on (default); the `.dsf.bak` files were
   deleted in the 2026-11-25 and 2026-12-07 cleanups (the next build of
   a tile writes a new one).
 
 ## Current state (2026-12-14)
+
+- `dev` = `test` = d6153c8 (2026-12-14 evening), pushed: + #199
+  (sharpest_imagery leaves snow and ice alone), #200 (Overpass
+  probation ends an hour after the skip), #201 (HTTP 429 does not
+  count toward the skip). Checks: 1237 tests, pyflakes 0, regression
+  PASS (byte-identical), sims 15/15 (#200/#201 branch). New tool
+  `G:\Ortho4XP_tests\tools\refresh_soft_imagery.py <list> [--apply]
+  [--workers N] [--codes GO2,..] [--no-probe] [--snow] [--src DIR]`
+  (cwd G:\Ortho4XP; F1: finds soft built textures from their DDS
+  alpha and cached JPG, asks sharpest_candidates for the same picks,
+  and with --apply deletes the DDS+JPG of those a candidate beats, so
+  the next step 3 fetches them; probe cache `soft_probe\<tile>.json`;
+  refuses while a batch holds other tiles; dry run +64-018: 64 soft,
+  8 to fetch again); `run_chunks.ps1 -SoftRefresh` runs it per chunk
+  (opt-in, not used yet). The atolls -08+072 and +16-170 have fresh
+  water/roads caches (Overpass DE, 12-14); +64-052 mask_zl 16 (backup
+  `cfg_backups\2026-12-14_nuuk_mask_zl16`). Lab tiles in
+  `G:\Ortho4XP_tests\lab199` (detached 571d6b1 + #199 src, all six
+  opt-in settings on, cleaning_level 1): +66+013, +18-065, +64-018,
+  +47+011, all built, lint ok, not flown yet. Report
+  `G:\Ortho4XP_tests\report_2026-12-14_day.md`.
 
 - `dev` = `test` = a33ca19 (2026-12-14), pushed: + #193-#198 from the
   overnight review (sea_depth_fade trusts the photo only within 40 deg
@@ -417,10 +440,12 @@ something.
   open from the 12-13 morning report: the lake-fade pale rims around
   delta islands (needs a position), the fallback order (Arc@ before
   Arc, USGS in Alaska).
-- **Not decided (morning report 2026-12-14):** a refresh tool for
-  soft and snowy built textures (F1: step 3 reuses cached JPGs, so
-  sharpest_imagery, snow_free_imagery and the USGS/GL fallback reach
-  almost no built tile; ~8% soft, ~300 GB); linking the built
+- **To check in the lab199 flight:** snow_free_imagery swapped 109
+  whole textures of the +64-018 ice cap for "less snow"; on permanent
+  ice no provider is snow-free, so it may be a provider patchwork. If
+  so it needs a glacier guard like #199's before the rebuild uses it.
+- **Not decided (morning report 2026-12-14):** using
+  `run_chunks.ps1 -SoftRefresh` (F1 tool, written); linking the built
   Kuujjuaq tiles +58-065, +58-067, +59-066 (the user runs the
   PowerShell in the report).
 - **Leftovers of #192:** a hazy capture keeps its flat look once its

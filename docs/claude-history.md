@@ -3354,7 +3354,48 @@ fix/enlarged-imagery before its edge rule. Report
     estimated); proposed `tools\refresh_soft_imagery.py`. Kuujjuaq
     +58-065, +58-067, +59-066 built but not linked (PowerShell in the
     report). Tile configs: +64-052 default_zl 16 / mask_zl 15, the
-    only mismatch, left.
+    only mismatch, left (set to 16 later that day, below).
+- **#199-#201 and the F1 refresh tool** (2026-12-14, branches
+  fix/sharp-snow and fix/overpass-probation, dev d6153c8; report
+  `G:\Ortho4XP_tests\report_2026-12-14_day.md`):
+  - #199 sharpest_imagery took snowfields and ice caps for soft land:
+    none has detail in any provider, so a candidate with a speck more
+    texture won (the first refresh_soft_imagery dry run of +64-018
+    picked 56 textures, 47 of them 70%+ snow on Vatnajokull).
+    `IMG.sharpness_land()`: white pieces (piece_snow "white" >=
+    SHARP_WHITE_MAX 0.5) leave the land before the median and the
+    picks; too few land pieces left = not judged. After: 151 -> 64
+    soft, 56 -> 8 picked (lava fields, a glacial lake; sheets
+    `overnight_2026-12-14\soft_picks*_+64-018.jpg`). 3 tests.
+  - #200 Overpass probation never expired: DE, skipped 12-07, was on
+    it a week later, and the first 502 of the atoll batch skipped it
+    again at once, leaving every later layer without a server.
+    Probation now ends overpass_probation_time (3600 s) after
+    skip_until. The user's `.overpass_health.json` DE entry was
+    cleared by hand first (backup in the scratchpad).
+  - #201 HTTP 429 counted as DOWN: DE's 429s between good answers
+    skipped it for 15 min. New kind RATE: waits Retry-After, health
+    untouched.
+  - Checks: 1237 tests, pyflakes 0, regression PASS (byte-identical,
+    `test199-d6153c8`; each branch also alone with overlay), sims
+    15/15 on the overpass branch, sim_overpass_fallback 0 failures.
+  - F1 tool `tools\refresh_soft_imagery.py` (+ 4 tests in
+    `tools\test_refresh_soft_imagery.py`): own image from the cached
+    JPG or the DDS RGB, land from the DDS alpha (>= 0.8; calibration
+    on 150 textures: DDS and JPG softness agree 62/63), probe with
+    `IMG._sharpness_scores`; needs code with #199 (`--src`).
+    ~0.35 s per texture on 4 workers. `run_chunks.ps1 -SoftRefresh`
+    runs it with --apply --workers 8 after refresh_pre117.
+  - Atolls: 4 passes of `fix159_retry` (+ `_johnston` list) once DE
+    answered: -08+072 big_roads, water, small_roads and +16-170
+    small_roads, water fresh; lint ok. The 118 tiles built since 12-07:
+    lint 0 flagged (`lint_since1207_2026-12-14.jsonl`).
+  - +64-052 mask_zl 15 -> 16 (missed in the 11-27 raise).
+  - lab199 (4 tiles, all six opt-in settings, #199): +66+013 23,711
+    watermarks, 18 snowy pieces, 3 sharper; +18-065 7,550 watermarks;
+    +64-018 109 textures + 258 pieces snow-swapped (ice cap, to check),
+    7 sharper; +47+011 28 textures + 2,061 pieces snow-swapped. All
+    lint ok, no WARNING.
 
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
