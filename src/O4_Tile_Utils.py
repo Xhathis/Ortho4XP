@@ -60,7 +60,9 @@ def download_textures(
     # neighbour textures' JPGs (#180): the conversions then wait until every
     # download is done, so that all of the tile's neighbours are on disk
     # (and the result does not depend on which download finished first).
-    held = [] if IMG.colour_field else None
+    # With snow_free_imagery too: the snow regions (#203) are decided once
+    # every download is done, and may write a texture's JPG again.
+    held = [] if (IMG.colour_field or IMG.snow_free_imagery) else None
     worker_count = max(1, workers or max_download_slots)
     UI.vprint(1, f"-> Opening download queue with {worker_count} worker(s).")
 
@@ -163,6 +165,10 @@ def download_textures(
         return 0
     if progress_state["done"]:
         UI.vprint(1, " *Download of textures completed.")
+    if IMG.snow_free_imagery:
+        IMG.snow_free_regions(tile, worker_count)
+        if UI.red_flag:
+            return 0
     for item in held or ():
         convert_queue.put(item)
     return 1
@@ -324,6 +330,7 @@ def build_tile(tile, white_retry_follows=False):
     IMG.downloaded_imgs.pop(tile_coords, None)
     IMG.snow_free_imgs.pop(tile_coords, None)
     IMG.snow_free_pieces.pop(tile_coords, None)
+    IMG.snow_seen.pop(tile_coords, None)
     IMG.sharper_imgs.pop(tile_coords, None)
     IMG.watermark_imgs.pop(tile_coords, None)
     # set again by this step's DSF build, before any conversion (#181)
