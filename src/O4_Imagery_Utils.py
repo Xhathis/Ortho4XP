@@ -1985,7 +1985,32 @@ def _sharper_texture(tilbox, zoomlevel, provider, own_image, land):
     picks = cells[numpy.linspace(0, len(cells) - 1, SHARP_SAMPLE).astype(int)]
     size = own_image.size[0] // 16
     own_snow = snow_share(own_image)
-    session = requests.Session()
+    with requests.Session() as session:
+        scored = _sharpness_scores(tilbox, zoomlevel, provider, own_image,
+                                   d_own, picks, size, own_snow, session)
+    if scored is None:
+        return None
+    for (_, _, code, alt) in sorted(scored):
+        report = ImageryReport()
+        (ok, image) = build_texture_from_tilbox(tilbox, zoomlevel, alt,
+                                                report=report)
+        if UI.red_flag:
+            return None
+        if not ok or report.down_sample:
+            continue
+        d = float(numpy.median(piece_details(image)[land]))
+        if (d >= SHARP_GAIN * 0.9 * own_land
+                and snow_share(image) <= own_snow + SHARP_SNOW_MAX):
+            return (code, image)
+    return None
+
+
+def _sharpness_scores(tilbox, zoomlevel, provider, own_image, d_own, picks,
+                      size, own_snow, session):
+    """[(-ratio, order, code, provider)] of the sharpest_candidates whose
+    sample pieces are SHARP_GAIN times sharper with no more snow; None
+    after a stop."""
+    (x0, y0, x1, y1) = tilbox
     scored = []
     for code in sharpest_candidates:
         alt = providers_dict.get(code)
@@ -2017,19 +2042,7 @@ def _sharper_texture(tilbox, zoomlevel, provider, own_image, land):
         r = float(numpy.median(ratios))
         if r >= SHARP_GAIN and float(numpy.mean(snow)) <= SHARP_SNOW_MAX:
             scored.append((-r, len(scored), code, alt))
-    for (_, _, code, alt) in sorted(scored):
-        report = ImageryReport()
-        (ok, image) = build_texture_from_tilbox(tilbox, zoomlevel, alt,
-                                                report=report)
-        if UI.red_flag:
-            return None
-        if not ok or report.down_sample:
-            continue
-        d = float(numpy.median(piece_details(image)[land]))
-        if (d >= SHARP_GAIN * 0.9 * own_land
-                and snow_share(image) <= own_snow + SHARP_SNOW_MAX):
-            return (code, image)
-    return None
+    return scored
 
 
 def snow_possible(tile_coords):
