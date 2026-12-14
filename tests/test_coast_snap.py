@@ -320,3 +320,26 @@ def test_river_tags():
 def test_water_cache_keeps_the_water_subtag():
     import O4_Geofabrik as GFB
     assert "water" in GFB.TAGS_OF_INTEREST["water"]
+
+
+def test_failed_arcticdem_fails_the_snap(monkeypatch, tmp_path):
+    """ArcticDEM's download failed (PGC down): a snap tile used to keep
+    OSM's coast without a word in the log, and step 2 could still mesh on
+    ArcticDEM - #175's dark cliffs. Now step 1 fails and can be run again;
+    where ArcticDEM has no data the coast stays as before (overnight
+    review, 2026-12-13)."""
+    import O4_ArcticDEM as ARCTIC
+    import O4_DEM_Utils as DEM
+    import O4_File_Names as FNAMES
+    monkeypatch.setattr(FNAMES, "Elevation_dir", str(tmp_path))
+    monkeypatch.setattr(DEM, "ensure_elevation", lambda *a, **k: None)
+    monkeypatch.setattr(COAST, "_SAMPLER", {})
+    monkeypatch.setattr(COAST, "has_gdal", True)
+    tile = types.SimpleNamespace(lat=64, lon=-52, coast_snap_dem=True)
+    coast = geometry.MultiLineString([[(-51.9, 64.1), (-51.8, 64.2)]])
+    monkeypatch.setattr(ARCTIC, "ensure", lambda *a, **k: ARCTIC.FAILED)
+    with pytest.raises(RuntimeError):
+        COAST.apply(coast, tile)
+    monkeypatch.setattr(COAST, "_SAMPLER", {})
+    monkeypatch.setattr(ARCTIC, "ensure", lambda *a, **k: ARCTIC.NO_COVERAGE)
+    assert COAST.apply(coast, tile) is coast

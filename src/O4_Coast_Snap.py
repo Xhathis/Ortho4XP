@@ -505,8 +505,15 @@ def arcticdem_file(tile):
     hgt = FNAMES.elevation_data("View", tile.lat, tile.lon)
     if not os.path.isfile(hgt):
         DEM.ensure_elevation("View", tile.lat, tile.lon)
-    if ARCTIC.ensure(tile.lat, tile.lon, hgt) != ARCTIC.OK:
+    state = ARCTIC.ensure(tile.lat, tile.lon, hgt)
+    if state == ARCTIC.NO_COVERAGE:
         return None
+    if state != ARCTIC.OK:
+        # not "no data": the coast kept as OSM has it would meet an
+        # ArcticDEM mesh made by a later step 2 (#175's dark cliffs)
+        raise RuntimeError("ArcticDEM could not be made for tile "
+                           + FNAMES.short_latlon(tile.lat, tile.lon)
+                           + ", which coast_snap_dem needs: run step 1 again")
     return ARCTIC.tile_file(tile.lat, tile.lon)
 
 
