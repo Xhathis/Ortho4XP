@@ -228,3 +228,13 @@ def test_no_preview_in_cold_water(clean, monkeypatch):
 def test_photo_trusted_latitudes(lat, trusted):
     assert DEPTH.photo_trusted(lat) == trusted
 
+
+def test_corrupt_etopo_file_is_made_again(clean, monkeypatch):
+    """A cut or corrupt extract used to stay: every later build of the tile
+    warned and faded by the shore only (overnight review, 2026-12-13)."""
+    path = DEPTH.tile_file(25, -78)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(b"not a tiff")
+    assert DEPTH._grid(25, -78) is None
+    assert not os.path.isfile(path)

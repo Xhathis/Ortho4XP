@@ -148,6 +148,11 @@ def _grid(lat, lon):
                 numpy.float32)
         except (RuntimeError, OSError, ValueError, AttributeError) as e:
             _failed.add(key)
+            # a cut or corrupt extract is made again by the next run
+            try:
+                os.remove(tile_file(lat, lon))
+            except OSError:
+                pass
             UI.lvprint(1, "   WARNING: no sea depth for tile",
                        FNAMES.short_latlon(lat, lon),
                        f"({type(e).__name__}: {e}): its sea colour fades",
