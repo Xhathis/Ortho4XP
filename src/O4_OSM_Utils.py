@@ -970,7 +970,7 @@ def _server_order(server_keys, shuffle=True) -> list:
     return keys
 
 
-# Kinds of failed requests (#83). DOWN: no connection, HTTP 401/403/429/5xx - the
+# Kinds of failed requests (#83). DOWN: no connection, HTTP 401/403/5xx - the
 # server is unavailable, a smaller request would fail the same way. TIMEOUT:
 # connected but no answer in time - overloaded, or the request was too big.
 # SIZE: the server answered that it could not do the request (a <remark>,
@@ -981,6 +981,9 @@ def _server_order(server_keys, shuffle=True) -> list:
 # server's database is mid-update; neither skips the server (its other
 # answers may be fine) nor falls back per query (same database).
 DOWN, TIMEOUT, SIZE, BROKEN = "down", "timeout", "size", "broken"
+# HTTP 429: the server works but asks us to wait; it is not counted toward
+# skipping it (DE's 429 between good answers left it out for 15 minutes)
+RATE = "rate"
 
 _NODE_ID = re.compile(rb'<node id=["\'](-?\d+)')
 _ND_REF = re.compile(rb'<nd ref=["\'](-?\d+)')
@@ -1214,7 +1217,7 @@ def _overpass_request(session, key, url, timeout):
                 retry_after = int(r.headers.get("Retry-After", 0))
             except ValueError:
                 retry_after = 0
-            return (0, DOWN, "HTTP 429",
+            return (0, RATE, "HTTP 429",
                     max(retry_after, overpass_rate_limit_wait))
         # 401/403: the server refuses us (FR since 2026-11: "only available
         # to white-listed usages"); a smaller request is refused the same.

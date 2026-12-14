@@ -336,3 +336,17 @@ def test_old_probation_expires(net, monkeypatch):
         {DE: {"fails": 0, "skip_until": clock[0] - 10, "probation": True}}),
         True)[1:] + (True,))
     assert OSM._record_server(DE, failed=True) is True
+
+
+def test_rate_limit_is_not_down(net):
+    """HTTP 429 is a working server asking us to slow down: it waits, but
+    does not count toward the skip (2026-12-14: DE's 429 between two good
+    answers left it out for 15 minutes, and the atolls' last layers with
+    it)."""
+    (replies, asked, sleeps, _) = net
+    replies[DE] = [Resp(429, b"", {"Retry-After": "5"})]
+    replies[FR] = [Resp(429, b"", {"Retry-After": "5"})]
+    for _ in range(OSM.overpass_skip_after + 1):
+        assert OSM.get_overpass_data("way", (1, 2, 3, 4)) == 0
+    assert health() is None
+    assert "429" in OSM.get_overpass_data.last_error
