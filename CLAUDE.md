@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #202). An open one is listed under
+- New issues are numbered on (next: #203). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   1237 tests on dev d6153c8 with #201). `tests/conftest.py` switches
+   1239 tests on dev e729374 with #202). `tests/conftest.py` switches
    to an empty temp folder before any O4 module is imported, so tests
    never touch the user's data. Run them before every commit; add a test
    before changing a pure function; new tests should fail on dev where
@@ -278,6 +278,16 @@ something.
 
 ## Current state (2026-12-14)
 
+- `dev` = `test` = e729374 (2026-12-14 night), pushed: + #202
+  (snow_free_imagery: candidates within SNOW_TIE 0.05 of the least
+  white preview are taken in imagery_fallback order; BI's teal shaded
+  snow flew as cyan streaks at Innsbruck, Arc now). Checks: 1239
+  tests, pyflakes 0, regression PASS (byte-identical; snow_free is
+  off there). Not rebuilt: the lab199 tiles still have the old
+  choice. First lab199 flight (the user, 12-14): Ranfjord's band is
+  the lab/production border at 14.0 E; load times measured (ENRA
+  12 tiles, 143 M tris, ~4-5 min; limit_tris not decided).
+
 - `dev` = `test` = d6153c8 (2026-12-14 evening), pushed: + #199
   (sharpest_imagery leaves snow and ice alone), #200 (Overpass
   probation ends an hour after the skip), #201 (HTTP 429 does not
@@ -440,6 +450,9 @@ something.
   open from the 12-13 morning report: the lake-fade pale rims around
   delta islands (needs a position), the fallback order (Arc@ before
   Arc, USGS in Alaska).
+- **Not decided: limit_tris for load time** (the user's ENRA load of
+  4-5 min, 2026-12-14): 10 M (about a third faster), lower only on
+  wilderness tiles, or keep 15.
 - **To check in the lab199 flight:** snow_free_imagery swapped 109
   whole textures of the +64-018 ice cap for "less snow"; on permanent
   ice no provider is snow-free, so it may be a provider patchwork. If

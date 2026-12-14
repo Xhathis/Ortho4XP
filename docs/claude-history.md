@@ -3397,6 +3397,33 @@ fix/enlarged-imagery before its edge rule. Report
     7 sharper; +47+011 28 textures + 2,061 pieces snow-swapped. All
     lint ok, no WARNING.
 
+- **#202 snow-free near ties** (2026-12-14 night, branch
+  fix/teal-snow, dev e729374): lab199 +47+011 22992_34816
+  (47.200 N 11.335 E) flew with cyan streaks on the limestone. The
+  lab JPG was BI's image unchanged (taken whole for less snow; GO2
+  winter, 19% white preview). BI shows snow in shade dark teal
+  (median RGB 41/75/86, sat 0.35-0.8): neither snow_share nor the
+  shade test sees it, so BI's preview read 2% white against Arc's
+  5.5% (summer, neutral shadows) and won. A teal colour test was
+  tried and dropped: absolute teal hit 41 of 104 summer textures,
+  'teal against the image's own median' still 16 of 177 land-only
+  ones (blue-cast forest, water), and at preview size BI's streaks
+  were only 2.2%, not enough to flip the choice. Fix:
+  `_snow_free_texture` ranks candidates within SNOW_TIE (0.05) of
+  the least white preview in imagery_fallback order; a clear gap (a
+  cloud, test_least_white_taken) still decides. Real texture: Arc
+  now (sheet `lab199\fix202_innsbruck.jpg`). 2 tests (the near-tie
+  one fails on d6153c8); 1239 tests, pyflakes 0, regression PASS
+  `fix202-d6153c8+overlay` byte-identical. Same flight: the lighter
+  band on Ranfjord (+66+013 seen from 14.04 E) is the border with
+  production +66+014 (photo water), not a lab fault (sheet
+  `lab199\ranfjord.jpg`). Load times from Log.txt: a 15 M tile
+  ~27 s alone, 40-74 s when 12 load at once (CPU-bound; G: reads
+  ~160 MB/s, 1-1.5 s of it); ENRA 12 tiles 143 M tris 542 s summed,
+  Iceland 146 M 484 s, Alps 106 M 192 s, TIST 6 M 13 s.
+  link_lab199.ps1 had to retarget the zOrtho4XP_<tile> shortcuts
+  too: X-Plane rebuilds scenery_packs.ini from them.
+
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
 - Cached build ~110 s: step 1 ~44 s (Vector_Utils insert_edge/rtree
