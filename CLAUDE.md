@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #193). An open one is listed under
+- New issues are numbered on (next: #199). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   1221 tests on dev 0ca651b with #192). `tests/conftest.py` switches
+   1232 tests on dev a33ca19 with #198). `tests/conftest.py` switches
    to an empty temp folder before any O4 module is imported, so tests
    never touch the user's data. Run them before every commit; add a test
    before changing a pure function; new tests should fail on dev where
@@ -274,7 +274,15 @@ something.
   deleted in the 2026-11-25 and 2026-12-07 cleanups (the next build of
   a tile writes a new one).
 
-## Current state (2026-12-13)
+## Current state (2026-12-14)
+
+- `dev` = `test` = a33ca19 (2026-12-14), pushed: + #193-#198 from the
+  overnight review (sea_depth_fade trusts the photo only within 40 deg
+  of the equator; ArcticDEM download failures in Best and the coast
+  snap are failures, not "no data"; USGS max_zl 16; details in the
+  history). Checks: 1232 tests, pyflakes 0, regression PASS
+  (byte-identical), sims 15/15. Report
+  `G:\Ortho4XP_tests\morning_report_2026-12-14.md`.
 
 - `dev` = `test` = 0ca651b (2026-12-13), pushed: + #177 (lake shores
   snapped) and #178-#192 (imagery choice and texture fixes, all
@@ -409,6 +417,12 @@ something.
   open from the 12-13 morning report: the lake-fade pale rims around
   delta islands (needs a position), the fallback order (Arc@ before
   Arc, USGS in Alaska).
+- **Not decided (morning report 2026-12-14):** a refresh tool for
+  soft and snowy built textures (F1: step 3 reuses cached JPGs, so
+  sharpest_imagery, snow_free_imagery and the USGS/GL fallback reach
+  almost no built tile; ~8% soft, ~300 GB); linking the built
+  Kuujjuaq tiles +58-065, +58-067, +59-066 (the user runs the
+  PowerShell in the report).
 - **Leftovers of #192:** a hazy capture keeps its flat look once its
   colour is levelled (the Abaco L's foot: half the seabed detail; a
   contrast-restore pass did not work, see the history); capture seams

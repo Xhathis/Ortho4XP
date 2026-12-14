@@ -3317,6 +3317,44 @@ fix/enlarged-imagery before its edge rule. Report
     regression PASS (byte-identical), sims 15/15
     (`sims_52e2b49`, overlay), GUI smoke 11/11 (user files
     hash-identical); #186 commit alone: 1082 tests.
+- **#193-#198, overnight review** (2026-12-14, branch
+  fix/overnight-review, dev a33ca19; report
+  `G:\Ortho4XP_tests\morning_report_2026-12-14.md`):
+  - #193 sea_depth_fade in cold water: glacial silt makes deep fjords
+    turquoise, and the photo test (lighter + clear) took them for
+    banks: Ranfjord (+66+013, 743 m) kept up to 87% of a texture's
+    offshore water as photo, with GO2's capture seams and haze, the
+    patches #173 removed. `DEPTH.photo_trusted(lat)`: the photo says
+    shallow only for |lat + 0.5| < PHOTO_LAT (40); beyond it ETOPO
+    alone (the clear test stays: ETOPO's 460 m cells count a narrow
+    fjord as land, without it the whole fjord kept its photo), and
+    `fade_only_mask` asks no preview. Measured with
+    `scratchpad\depth_north\run.py` on 9 northern tiles (~300 masked
+    textures): +66+013 mean kept share 0.084 -> 0.002 (max 0.87 ->
+    0.05); +61-046 0.092 unchanged (ETOPO shallow at the fjord head).
+    Sheet `G:\Ortho4XP_tests\overnight_2026-12-14\ranfjord_sea_depth.jpg`.
+  - #194 Best: `_read_arcticdem` read a failed ArcticDEM download as
+    no data: ArcticDEM-only tiles (Greenland, Iceland) got the
+    permanent `_Best.none` and stayed on Viewfinder. Now FAILED.
+  - #195 coast snap: a failed ArcticDEM download kept OSM's coast
+    silently (#175 risk with a later step 2 on ArcticDEM); now step 1
+    fails naming the tile. No coverage: coast as before.
+  - #196 an unreadable `_ETOPO.tif` is deleted (made again next run).
+  - #197 the sharpest comparison's requests session is closed
+    (`_sharpness_scores` inside `with requests.Session()`).
+  - #198 USGS.lay `max_zl=16` (no z17 in Alaska, 404).
+  - Checks: 1232 tests (11 new, each failing on dev), pyflakes 0,
+    regression PASS (byte-identical, `overnight-d88d7b1+overlay`),
+    sims 15/15 (`sims_d88d7b1`, overlay).
+  - Also found: F1, step 3 reuses cached JPGs and DDS, so
+    sharpest_imagery, snow_free_imagery and the USGS/GL fallback reach
+    almost no built texture (sample of 30 GO2 tiles, 460 land
+    textures: 8% soft, piece detail median < 3.5; clustered in
+    Iceland, Greenland coast, high Arctic; ~30,000 textures, ~300 GB
+    estimated); proposed `tools\refresh_soft_imagery.py`. Kuujjuaq
+    +58-065, +58-067, +59-066 built but not linked (PowerShell in the
+    report). Tile configs: +64-052 default_zl 16 / mask_zl 15, the
+    only mismatch, left.
 
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
