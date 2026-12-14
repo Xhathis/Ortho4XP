@@ -276,3 +276,17 @@ def test_no_cliff_at_the_border(world, monkeypatch):
     assert BEST.make_tile(LAT, LON, world) == BEST.OK
     a = gdal.Open(BEST.tile_file(LAT, LON)).ReadAsArray()
     assert numpy.abs(numpy.diff(a[30])).max() < 200
+
+
+def test_arcticdem_failure_is_a_failure(world, monkeypatch):
+    """A failed ArcticDEM download (PGC down) used to read as "no data":
+    for a Greenland tile, ArcticDEM its only source, ensure() then wrote
+    the permanent _Best.none marker and the tile stayed on Viewfinder for
+    good (overnight review, 2026-12-13)."""
+    monkeypatch.setattr(BEST, "sources_for", lambda lat, lon: ["ArcticDEM"])
+    monkeypatch.setattr(ARCTIC, "ensure", lambda *a, **k: ARCTIC.FAILED)
+    assert BEST.ensure(LAT, LON, world) == BEST.FAILED
+    assert not os.path.isfile(BEST.no_coverage_file(LAT, LON))
+    # where ArcticDEM really has no data, Viewfinder is the answer
+    monkeypatch.setattr(ARCTIC, "ensure", lambda *a, **k: ARCTIC.NO_COVERAGE)
+    assert BEST.ensure(LAT, LON, world) == BEST.NO_COVERAGE

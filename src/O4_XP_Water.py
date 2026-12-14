@@ -286,6 +286,9 @@ def with_depth(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
             (n, n), Image.Resampling.BOX), dtype=numpy.float32)
         (lighter, clear) = DEPTH.photo_weights(
             small, xp, _metres_per_cell(til_x, til_y, zoomlevel, n))
+        if not DEPTH.photo_trusted(tile_lat):
+            # ETOPO alone says shallow there; the clear-water test stays
+            lighter = numpy.zeros_like(lighter)
         s = DEPTH.shallow_weights(d, lighter, clear)
     if s is None:
         return w
@@ -351,7 +354,8 @@ def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
     # provider's preview (ETOPO's banks can be an interpolated slope)
     shallow = d is not None and (d < FADE_SEEN).any() and (
         w is None or (numpy.minimum(w, d) < FADE_SEEN).any())
-    if not shallow and DEPTH.sea_depth_fade:
+    if (not shallow and DEPTH.sea_depth_fade
+            and DEPTH.photo_trusted(tile.lat)):
         depth = DEPTH.depths(tile.lat, tile.lon, lat[::8], lon[::8])
         if depth is None or float(depth.min()) < PREVIEW_MAX_DEPTH:
             shallow = _preview_shallow(tile, til_x, til_y, zoomlevel,

@@ -224,8 +224,13 @@ def _tif_max(data):
 
 
 def _read_arcticdem(lat, lon, bounds, nx, ny, view, session, hgt=None):
-    if ARCTIC.ensure(lat, lon, hgt) != ARCTIC.OK:
+    state = ARCTIC.ensure(lat, lon, hgt)
+    if state == ARCTIC.NO_COVERAGE:
         return None
+    if state != ARCTIC.OK:
+        # a failed download is not "no data": as no data, a tile with
+        # ArcticDEM as its only source got the permanent _Best.none marker
+        raise RuntimeError("ArcticDEM could not be made for this tile")
     return _warp(ARCTIC.tile_file(lat, lon), bounds, nx, ny, "near",
                  ARCTIC.NODATA)
 
