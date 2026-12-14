@@ -3424,6 +3424,32 @@ fix/enlarged-imagery before its edge rule. Report
   link_lab199.ps1 had to retarget the zOrtho4XP_<tile> shortcuts
   too: X-Plane rebuilds scenery_packs.ini from them.
 
+- **#203 snow-free regions** (2026-12-14 night, branch
+  fix/snow-regions, dev d6ee7eb): the lab199 +64-018 ice cap (109
+  textures swapped for less snow: BI 52, Arc 39, Arc@ 18) was a
+  patchwork: each texture decided alone, so BI, Arc and Arc@ squares
+  sat side by side among GO2's white ones with straight seams (sheet
+  `lab199\icecap.jpg`). Fix: `download_jpeg_ortho` records every
+  texture with own snow >= SNOW_MIN in `snow_seen`; after the
+  downloads, `snow_free_regions` groups them (4-neighbours, same ZL
+  and provider; `snow_regions` is pure); a group with a swap takes
+  its swaps' most common provider (ties: imagery_fallback order), and
+  `_join_snow_region` fetches each other member from it, kept only if
+  ok, no down_sample, detail >= ENLARGED_DETAIL and snow <= its
+  current snow + SNOW_TIE. Textures in `sharper_imgs` are left out.
+  Conversions are held until the pass ends (as for colour_field).
+  Lab +64-018 step 3 again (48 min): 156 asked, 25 joined; 120 swaps
+  now (Arc 86, Arc@ 19, BI 15) in coherent areas; the bottom rows'
+  white squares and seams gone (sheet `lab199\fix203_icecap.jpg`).
+  The interior stays GO2 white: pure white in every provider (detail
+  0-0.5), refused, so regions stop at the firn line where white
+  meets white. Not solved: GO2's own grey capture blocks deeper in
+  (production has them too). A glacier guard (no swap on permanent
+  ice) was the fallback, not needed. 10 tests
+  (`tests/test_snow_regions.py`, the functions are new); 1249 tests,
+  pyflakes 0, regression PASS `fix203-d25f724+overlay`
+  byte-identical, sims 15/15 (`sims_fix203.log`), lint +64-018 ok.
+
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
 - Cached build ~110 s: step 1 ~44 s (Vector_Utils insert_edge/rtree

@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #203). An open one is listed under
+- New issues are numbered on (next: #204). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   1239 tests on dev e729374 with #202). `tests/conftest.py` switches
+   1249 tests on dev d6ee7eb with #203). `tests/conftest.py` switches
    to an empty temp folder before any O4 module is imported, so tests
    never touch the user's data. Run them before every commit; add a test
    before changing a pure function; new tests should fail on dev where
@@ -278,6 +278,18 @@ something.
 
 ## Current state (2026-12-14)
 
+- `dev` = `test` = d6ee7eb (2026-12-14 night), pushed: + #203
+  (snow_free_imagery: after a tile's downloads, edge-sharing snowy
+  textures with a swap take the provider most of their swaps used,
+  each one kept only with real detail and no more snow; the +64-018
+  ice cap was a BI/Arc/Arc@ patchwork among GO2 white squares).
+  Checks: 1249 tests, pyflakes 0, regression PASS (byte-identical),
+  sims 15/15. Lab199 runs dev d25f724 + #203 src now (its old src,
+  JPGs and DDS of +64-018 in `lab199\before203`); +64-018 rebuilt
+  (step 3 48 min, lint ok); the other lab tiles are not.
+  limit_tris stays 15 (the user, 12-14): revisit after real
+  X-Plane use.
+
 - `dev` = `test` = e729374 (2026-12-14 night), pushed: + #202
   (snow_free_imagery: candidates within SNOW_TIE 0.05 of the least
   white preview are taken in imagery_fallback order; BI's teal shaded
@@ -450,13 +462,9 @@ something.
   open from the 12-13 morning report: the lake-fade pale rims around
   delta islands (needs a position), the fallback order (Arc@ before
   Arc, USGS in Alaska).
-- **Not decided: limit_tris for load time** (the user's ENRA load of
-  4-5 min, 2026-12-14): 10 M (about a third faster), lower only on
-  wilderness tiles, or keep 15.
-- **To check in the lab199 flight:** snow_free_imagery swapped 109
-  whole textures of the +64-018 ice cap for "less snow"; on permanent
-  ice no provider is snow-free, so it may be a provider patchwork. If
-  so it needs a glacier guard like #199's before the rebuild uses it.
+- **limit_tris kept at 15** (the user, 2026-12-14, after the ENRA
+  load of 4-5 min): revisit only after real X-Plane use (10 M would
+  load about a third faster).
 - **Not decided (morning report 2026-12-14):** using
   `run_chunks.ps1 -SoftRefresh` (F1 tool, written); linking the built
   Kuujjuaq tiles +58-065, +58-067, +59-066 (the user runs the
