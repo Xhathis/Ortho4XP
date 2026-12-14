@@ -154,6 +154,12 @@ SHARP_GAIN = 1.5
 SHARP_SAMPLE = 6
 SHARP_LAND_MIN = 4  # land pieces a texture needs to be judged
 SHARP_SNOW_MAX = 0.01  # more snow than the own image by this: refused
+# Snow is flat, not blurred: pieces SHARP_WHITE_MAX white or more are not
+# land for the test (#199). Vatnajokull (+64-018): 47 of the 56 textures
+# it would have swapped were 70%+ snow, each for a darker capture of the
+# ice, a patchwork across the cap; a sharp texture with a snowfield read
+# soft by its median. White is snow_free_imagery's, with its own rules.
+SHARP_WHITE_MAX = 0.5
 # (0.03 let Arc@ bring snow patches into +65+015, 2026-12-13)
 # {tile coords: {file name: provider code}} (#189)
 sharper_imgs = {}
@@ -1968,16 +1974,34 @@ def land_pieces(tile_coords, til_x, til_y, zoomlevel):
     return water.reshape(16, 4, 16, 4).mean(axis=(1, 3)) < 0.2
 
 
+def sharpness_land(own_image, land):
+    """(land, details, median land detail) when own_image is soft on
+    land by the sharpest_imagery test, else None (#189). land: 16 x 16
+    bool; white pieces are taken out of it (SHARP_WHITE_MAX, #199)."""
+    if land is None or land.sum() < SHARP_LAND_MIN:
+        return None
+    d_own = piece_details(own_image)
+    if float(numpy.median(d_own[land])) >= SHARP_OWN_MAX:
+        # sharp as it is (the cheap answer for most textures); white
+        # pieces only lower the median
+        return None
+    land = land & (piece_snow(own_image, kind="white") < SHARP_WHITE_MAX)
+    if land.sum() < SHARP_LAND_MIN:
+        return None
+    own_land = float(numpy.median(d_own[land]))
+    if own_land >= SHARP_OWN_MAX:
+        return None
+    return (land, d_own, own_land)
+
+
 def _sharper_texture(tilbox, zoomlevel, provider, own_image, land):
     """(code, image) of the same texture from a sharpest_candidates
     provider whose land is clearly sharper than own_image's, or None
     (#189). land: 16 x 16 bool, the texture's land pieces."""
-    if land is None or land.sum() < SHARP_LAND_MIN:
+    judged = sharpness_land(own_image, land)
+    if judged is None:
         return None
-    d_own = piece_details(own_image)
-    own_land = float(numpy.median(d_own[land]))
-    if own_land >= SHARP_OWN_MAX:
-        return None
+    (land, d_own, own_land) = judged
     (x0, y0, x1, y1) = tilbox
     if x1 - x0 != 16 or y1 - y0 != 16:
         return None
