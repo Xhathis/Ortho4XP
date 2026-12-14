@@ -110,6 +110,37 @@ def test_least_white_taken(alts):
     assert asked == [("A", 14), ("B", 14), ("B", 16)]
 
 
+def patchy(share, seed):
+    """Ground with a snow patch over share of it."""
+    im = textured(GROUND, seed=seed, noise=30)
+    side = int(round(256 * share ** 0.5))
+    if side:
+        im.paste(textured(SNOW, side, seed=seed + 10), (0, 0))
+    return im
+
+
+def test_near_tie_keeps_fallback_order(alts):
+    # +47+011 (2026-12-14): BI's preview 2% white, Arc's 5.5%; BI was
+    # taken and its shaded snow, teal, showed as cyan streaks. Snow this
+    # close is no reason to pass over the provider listed first (#202).
+    (images, asked) = alts
+    images["A"] = (patchy(0.05, 2), 1, 0)
+    images["B"] = (patchy(0.02, 3), 1, 0)
+    got = IMG._snow_free_texture(BOX, 16, IMG.providers_dict["T"],
+                                 textured(SNOW).resize((1024, 1024)))
+    assert got and got[0] == "A"
+    assert asked == [("A", 14), ("B", 14), ("A", 16)]
+
+
+def test_clearly_less_white_still_first(alts):
+    (images, asked) = alts
+    images["A"] = (patchy(0.12, 2), 1, 0)
+    images["B"] = (patchy(0.02, 3), 1, 0)
+    got = IMG._snow_free_texture(BOX, 16, IMG.providers_dict["T"],
+                                 textured(SNOW).resize((1024, 1024)))
+    assert got and got[0] == "B"
+
+
 def test_glacier_stays(alts):
     (images, asked) = alts
     images["A"] = (textured(SNOW, seed=2), 1, 0)
