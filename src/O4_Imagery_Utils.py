@@ -165,6 +165,13 @@ SHARP_WHITE_MAX = 0.5
 sharper_imgs = {}
 SNOW_MIN = 0.08
 SNOW_GAIN = 0.08
+# Candidates whose previews are within SNOW_TIE of the least white one are
+# taken in imagery_fallback order (#202): +47+011's 22992_34816 went to BI
+# at 2% white over Arc at 5.5%, and BI shows snow in shade teal, cyan
+# streaks a white test cannot see (too dark and saturated; a colour test
+# for it also hit 16 of 177 summer textures: blue-cast forest, water).
+# The least-white rule is for clouds, which differ by far more.
+SNOW_TIE = 0.05
 # Textures taken whole from another provider for less snow:
 # {tile coords: {file name: provider code}} (#178).
 snow_free_imgs = {}
@@ -1915,7 +1922,8 @@ def _snow_free_texture(tilbox, zoomlevel, provider, own_image):
         return None
     (x0, y0, x1, y1) = tilbox
     # every provider's preview first, the least white confirmed first: the
-    # first that passes could have clouds where the next is clear
+    # first that passes could have clouds where the next is clear; near
+    # ties in imagery_fallback order (SNOW_TIE)
     cands = []
     for code in imagery_fallback:
         alt = providers_dict.get(code)
@@ -1935,7 +1943,14 @@ def _snow_free_texture(tilbox, zoomlevel, provider, own_image):
             if not ok or not less_snow(own_snow, prev_snow):
                 continue
         cands.append((prev_snow, len(cands), code, alt))
-    for (_, _, code, alt) in sorted(cands, key=lambda t: t[:2]):
+    best = min((c[0] for c in cands), default=0.0)
+
+    def rank(cand):
+        # a near tie keeps the user's provider order (SNOW_TIE)
+        far = cand[0] > best + SNOW_TIE
+        return (far, cand[0] if far else 0.0, cand[1])
+
+    for (_, _, code, alt) in sorted(cands, key=rank):
         report = ImageryReport()
         (ok, image) = build_texture_from_tilbox(tilbox, zoomlevel, alt,
                                                 report=report)
