@@ -206,6 +206,20 @@ PIECE_WATER_DIFF = 0.1  # a fallback piece whose water differs from the
 # texture's in more of its cells stays out (a reservoir at another level)
 # {tile coords: {file name: {provider code: pieces}}} (#179).
 snow_free_pieces = {}
+# Snow regions (#203, same setting): textures are swapped one by one, so an
+# ice cap became a patchwork of BI, Arc and Arc@ squares among GO2's white
+# ones, with straight seams (+64-018, lab199: 52 BI, 39 Arc, 18 Arc@). After
+# a tile's downloads, every group of adjacent snowy textures (own snow
+# SNOW_MIN or more) with a swap in it takes one provider, the one most of
+# its swaps took: each texture of the group that does not have it yet is
+# fetched from it and kept if it has real detail at the asked level and
+# no more snow than the texture has now (SNOW_TIE). The group's white
+# interior, white in every provider, joins too, so the summer picture runs
+# up to the firn line without a seam.
+# {tile coords: {file name: {"dir", "attrs", "now"}}}: the snowy textures
+# downloaded in this run; "now" is the snow share of the JPG written.
+snow_seen = {}
+snow_region_lock = threading.Lock()
 
 # #180: every texture's colour is drawn toward one reference at a coarse
 # scale (O4_Colour_Field): GO2 textures of one tile differ in tint and
@@ -1964,6 +1978,121 @@ def _snow_free_texture(tilbox, zoomlevel, provider, own_image):
     return None
 
 
+def snow_regions(textures, swapped, order=None):
+    """[(file name, provider code)]: the textures to fetch again so that
+    each group of adjacent snowy textures has one provider (#203).
+    textures: {file name: (til_x, til_y, zoomlevel, provider code)}, the
+    snowy ones; swapped: {file name: code} of those taken whole for less
+    snow. A group (sharing an edge, same zoom level and own provider)
+    without a swap stays as it is; one with swaps takes the code most of
+    them have, ties in order (imagery_fallback)."""
+    order = list(imagery_fallback if order is None else order)
+    where = {(zl, prov, x, y): name
+             for (name, (x, y, zl, prov)) in textures.items()}
+    done = set()
+    jobs = []
+    for start in sorted(where):
+        if start in done:
+            continue
+        group = []
+        todo = [start]
+        done.add(start)
+        while todo:
+            key = todo.pop()
+            group.append(where[key])
+            (zl, prov, x, y) = key
+            for (dx, dy) in ((16, 0), (-16, 0), (0, 16), (0, -16)):
+                nxt = (zl, prov, x + dx, y + dy)
+                if nxt in where and nxt not in done:
+                    done.add(nxt)
+                    todo.append(nxt)
+        codes = [swapped[n] for n in group if n in swapped]
+        if not codes:
+            continue
+        target = max(set(codes), key=lambda c: (
+            codes.count(c), -(order.index(c) if c in order else len(order))))
+        jobs += [(n, target) for n in sorted(group)
+                 if swapped.get(n) != target]
+    return jobs
+
+
+def _join_snow_region(tile_coords, name, rec, code):
+    """Fetch texture name from provider code and write it over its JPG if
+    it has real detail at the asked level and no more snow than the JPG
+    has now (#203). Returns 1 if written."""
+    alt = providers_dict.get(code)
+    (x, y, zl, _) = rec["attrs"]
+    if (alt is None or alt.get("grid_type") != "webmercator"
+            or int(alt.get("max_zl", zl)) < zl
+            or not fallback_covers(alt, x + 8, y + 8, zl)):
+        return 0
+    report = ImageryReport()
+    (ok, image) = build_texture_from_tilbox((x, y, x + 16, y + 16), zl, alt,
+                                            report=report)
+    if UI.red_flag or not ok or report.down_sample:
+        return 0
+    dc = _detail_and_contrast(image)
+    if not dc or dc[0] < ENLARGED_DETAIL:
+        return 0
+    if snow_share(image) > rec["now"] + SNOW_TIE:
+        return 0
+    out_file = os.path.join(rec["dir"], name)
+    tmp_file = FNAMES.temp_path_for(out_file)
+    try:
+        image.convert("RGB").save(tmp_file, format="JPEG")
+        FNAMES.finish_temp_file(tmp_file, out_file)
+    except Exception as e:
+        try:
+            os.remove(tmp_file)
+        except OSError:
+            pass
+        UI.lvprint(0, "OS Error : could not save orthophoto on disk, ",
+                   "received message :", e)
+        return 0
+    with snow_region_lock:
+        # the whole texture is the other provider's now (as in
+        # download_jpeg_ortho's swap): its own pieces' notes go
+        snow_free_imgs.setdefault(tile_coords, {})[name] = code
+        for d in (snow_free_pieces, fallback_imgs, coarse_imgs):
+            d.get(tile_coords, {}).pop(name, None)
+        for d in (incomplete_imgs, no_data_imgs):
+            lst = d.get(tile_coords, [])
+            while name in lst:
+                lst.remove(name)
+    return 1
+
+
+def snow_free_regions(tile, workers=1):
+    """Give each group of adjacent snowy textures of this run one provider
+    (#203); after the tile's downloads, before their conversions. Returns
+    the number of textures fetched again."""
+    tile_coords = FNAMES.short_latlon(tile.lat, tile.lon)
+    seen = snow_seen.pop(tile_coords, {})
+    sharper = sharper_imgs.get(tile_coords, {})
+    seen = {n: r for (n, r) in seen.items() if n not in sharper}
+    jobs = snow_regions({n: r["attrs"] for (n, r) in seen.items()},
+                        snow_free_imgs.get(tile_coords, {}))
+    if not jobs:
+        return 0
+    UI.vprint(1, f"-> Snow regions: {len(jobs)} texture(s) asked from "
+                 "their region's provider.")
+    joined = [0]
+
+    def task(name, code):
+        if not UI.red_flag and _join_snow_region(tile_coords, name,
+                                                 seen[name], code):
+            with snow_region_lock:
+                joined[0] += 1
+        return 1
+
+    jobs_queue = queue.Queue()
+    for job in jobs:
+        jobs_queue.put(job)
+    parallel_execute(task, jobs_queue, max(1, workers))
+    UI.vprint(1, f"   {joined[0]} of them joined their region.")
+    return joined[0]
+
+
 def piece_details(image, pieces=16):
     """pieces x pieces array of each piece's detail (as
     _detail_and_contrast's: mean difference to its own half resolution)."""
@@ -2734,6 +2863,7 @@ def download_jpeg_ortho(
         )
         if (snow_free_imagery and success and not UI.red_flag
                 and snow_possible(tile_coords)):
+            own_snow = snow_share(big_image)
             alt = _snow_free_texture(tilbox_mod, zoomlevel + zoom_shift,
                                      provider, big_image)
             if alt:
@@ -2749,6 +2879,13 @@ def download_jpeg_ortho(
                 if used:
                     snow_free_pieces.setdefault(
                         tile_coords, {})[file_name] = used
+            if (own_snow >= SNOW_MIN and super_resol_factor == 1
+                    and not UI.red_flag):
+                snow_seen.setdefault(tile_coords, {})[file_name] = {
+                    "dir": file_dir,
+                    "attrs": (til_x_left, til_y_top, zoomlevel,
+                              provider_code),
+                    "now": snow_share(big_image)}
         if (sharpest_imagery and success and not UI.red_flag
                 and file_name not in snow_free_imgs.get(tile_coords, {})):
             alt = _sharper_texture(
