@@ -119,3 +119,34 @@ def test_setting_listed():
     import O4_Cfg_Vars as CFGV
     assert CFGV.cfg_vars["sharpest_imagery"]["default"] is False
     assert CFGV.cfg_vars["sharpest_candidates"]["default"] == ["Arc@", "WB2015", "BI"]
+
+
+def _half_snow(size):
+    """Soft land in the west half, white snow in the east half."""
+    im = soft(size)
+    im.paste((250, 250, 250), (size // 2, 0, size, size))
+    return im
+
+
+def test_snowfield_is_not_soft(cands):
+    """A glacier is flat because snow is (Vatnajokull, +64-018: 47 of 56
+    textures the probe would swap were 70%+ snow, swapped for darker
+    captures of the ice: a patchwork). White pieces are left to
+    snow_free_imagery (#199, 2026-12-14)."""
+    white = Image.new("RGB", (SIZE, SIZE), (248, 248, 250))
+    assert IMG._sharper_texture(BOX, 15, IMG.providers_dict["T"], white, LAND) is None
+    assert not cands
+
+
+def test_white_pieces_are_not_sampled(cands):
+    r = IMG._sharper_texture(BOX, 15, IMG.providers_dict["T"], _half_snow(SIZE), LAND)
+    assert r is not None and r[0] == "S"
+    assert cands and all(x - BOX[0] < 8 for (c, x, y) in cands)
+
+
+def test_sharp_land_with_a_snowfield_is_not_judged(cands):
+    """Sharp land and a snowfield: the median over both read soft."""
+    im = noise(SIZE)
+    im.paste((250, 250, 250), (0, 0, SIZE, SIZE * 5 // 8))
+    assert IMG._sharper_texture(BOX, 15, IMG.providers_dict["T"], im, LAND) is None
+    assert not cands
