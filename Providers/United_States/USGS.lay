@@ -6,3 +6,4 @@ in_GUI=False
 # the provider evaluation of 2026-12-12); asked elsewhere it gives blank
 # pieces. Mainland and Aleutians east of 180, then the western Aleutians.
 fallback_area=-180,51,-129,72;172,51,180,54
+max_zl=16
