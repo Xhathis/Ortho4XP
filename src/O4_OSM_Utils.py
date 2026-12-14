@@ -46,6 +46,10 @@ overpass_primary_tries = 2
 overpass_primary_retry_wait = 10  # seconds between them
 overpass_skip_after = 3
 overpass_skip_time = 900  # seconds
+# Probation (the next failure skips again at once) lasts this long after
+# the skip: DE, skipped on 2026-12-07, was still on it a week later, and
+# the first HTTP 502 of a batch left every layer without a server.
+overpass_probation_time = 3600  # seconds
 OVERPASS_HEALTH_FILE = ".overpass_health.json"  # in OSM_data, shared
 # A downloaded layer whose data (osm_base) is older than this many days is
 # logged with its server and date: FR was a month behind on 2026-11-11.
@@ -1074,8 +1078,9 @@ def _record_server(url, failed):
     """Record a request's result; True when the server starts being skipped.
 
     overpass_skip_after DOWN/TIMEOUT failures in a row (from any process)
-    skip it for overpass_skip_time; afterwards it is on probation: the next
-    failure skips it again at once, a success clears it.
+    skip it for overpass_skip_time; afterwards it is on probation for
+    overpass_probation_time: the next failure skips it again at once, a
+    success clears it.
     """
     now = time.time()
 
@@ -1090,6 +1095,9 @@ def _record_server(url, failed):
             return (False, True)
         if entry.get("skip_until", 0) > now:
             return (False, False)  # another process skipped it meanwhile
+        if (entry.get("probation")
+                and entry.get("skip_until", 0) + overpass_probation_time < now):
+            entry = {}  # an old skip: this failure is a first one
         fails = entry.get("fails", 0) + 1
         if entry.get("probation") or fails >= overpass_skip_after:
             health[url] = {"fails": 0, "skip_until": now + overpass_skip_time,

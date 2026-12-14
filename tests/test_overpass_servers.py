@@ -316,3 +316,23 @@ def test_consistent_answer_still_read(layer):
     assert OSM.OSM_queries_to_OSM_layer(
         WATER, osm_layer, 55, 12, cached_suffix="") == 1
     assert [len(w) for w in osm_layer.dicosmw.values()] == [4]
+
+
+def test_old_probation_expires(net, monkeypatch):
+    """DE skipped on 2026-12-07 was still on probation a week later: the
+    first HTTP 502 of 12-14 left it out again at once, so its second try
+    and every other layer of the batch had no server (the atolls kept
+    their old caches). Probation ends overpass_probation_time after the
+    skip; then a failure is a first one again."""
+    clock = [10 ** 6]
+    monkeypatch.setattr(OSM.time, "time", lambda: clock[0])
+    OSM._with_health(lambda h: (h.update(
+        {DE: {"fails": 0, "skip_until": clock[0] - OSM.overpass_probation_time - 1,
+              "probation": True}}), True)[1:] + (True,))
+    assert OSM._record_server(DE, failed=True) is False
+    assert health()[DE] == {"fails": 1, "skip_until": 0, "probation": False}
+    # within the probation time, the first failure still skips at once
+    OSM._with_health(lambda h: (h.update(
+        {DE: {"fails": 0, "skip_until": clock[0] - 10, "probation": True}}),
+        True)[1:] + (True,))
+    assert OSM._record_server(DE, failed=True) is True
