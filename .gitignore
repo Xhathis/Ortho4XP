@@ -29,3 +29,8 @@ yOrtho4XP_Airports
 # A provider file holding a personal token (see DF.lay.example).
 Providers/Denmark/DF.lay
 Providers/Greenland/GL.lay
+
+# Personal project notes for Claude Code: kept on the local
+# docs/claude-md branch only, never published.
+CLAUDE.md
+docs/claude-history.md
