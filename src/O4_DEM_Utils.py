@@ -21,6 +21,7 @@ import O4_UI_Utils as UI
 import O4_File_Names as FNAMES
 import O4_ArcticDEM as ARCTIC
 import O4_Best_DEM as BEST
+from O4_Version import user_agent
 
 available_sources = (
     "View",
@@ -1162,6 +1163,7 @@ def http_request(url, source, verbose=False):
     # exist), not a server that is down or a lost connection.
     http_request.not_found = False
     s = requests.Session()
+    s.headers["User-Agent"] = user_agent
     tentative = 0
     while True:
         try:

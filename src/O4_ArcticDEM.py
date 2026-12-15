@@ -50,6 +50,14 @@ OK, NO_COVERAGE, FAILED = "ok", "no coverage", "failed"
 MIN_COVERAGE = 0.02
 
 
+
+def _session():
+    """A requests session that says who asks (O4_Version.user_agent)."""
+    from O4_Version import user_agent
+    s = requests.Session()
+    s.headers["User-Agent"] = user_agent
+    return s
+
 def tile_file(lat, lon):
     return FNAMES.base_file_name(lat, lon) + "_ArcticDEM.tif"
 
@@ -111,7 +119,7 @@ def make_tile(lat, lon, hgt_file, session=None):
     if not has_gdal:
         UI.lvprint(1, "    ERROR: ArcticDEM needs Gdal.")
         return FAILED
-    session = session or requests.Session()
+    session = session or _session()
     (nx, ny) = tile_grid(lat)
     bounds = _bounds(lat, lon, nx, ny)
     try:

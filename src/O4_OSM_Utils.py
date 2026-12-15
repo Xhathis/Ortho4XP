@@ -14,7 +14,7 @@ from shapely.errors import ShapelyError
 import O4_UI_Utils as UI
 import O4_File_Names as FNAMES
 import O4_OSM_Extract as EXTRACT
-from O4_Version import version as O4XP_VERSION
+from O4_Version import user_agent
 
 if sys.platform == "win32":
     import msvcrt
@@ -1148,9 +1148,7 @@ def overpass_answers(bbox=None) -> bool:
     """
     _prefer_ipv4_without_ipv6_route()
     s = requests.Session()
-    s.headers.update(
-        {"User-Agent": f"Ortho4XP/{O4XP_VERSION} (https://github.com/shred86/Ortho4XP)"}
-    )
+    s.headers.update({"User-Agent": user_agent})
     if bbox:
         query = f'[out:xml][timeout:60];nwr["aeroway"]{tuple(bbox)};out count;'
         read_timeout = 90
@@ -1291,9 +1289,7 @@ def get_overpass_data(query, bbox: tuple, server_timeout: int = 0) -> bytes:
         return 0
     _prefer_ipv4_without_ipv6_route()
     s = requests.Session()
-    s.headers.update(
-        {"User-Agent": f"Ortho4XP/{O4XP_VERSION} (https://github.com/shred86/Ortho4XP)"}
-    )
+    s.headers.update({"User-Agent": user_agent})
     try:
         wait = 0
         dropped = set()  # servers skipped since this request started

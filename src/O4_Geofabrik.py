@@ -411,7 +411,7 @@ def _session():
     import requests
     OSM._prefer_ipv4_without_ipv6_route()
     s = requests.Session()
-    s.headers["User-Agent"] = "Ortho4XP"
+    s.headers["User-Agent"] = OSM.user_agent
     return s
 
 
