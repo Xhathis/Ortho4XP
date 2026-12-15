@@ -12,6 +12,7 @@ import O4_File_Names as FNAMES
 import O4_Geo_Utils as GEO
 import O4_Vector_Utils as VECT
 import O4_OSM_Utils as OSM
+from O4_Version import user_agent
 
 if "dar" in sys.platform:
     Triangle4XP_cmd = os.path.join(FNAMES.Utils_dir, "mac", "Triangle4XP ")
@@ -70,7 +71,8 @@ def community_mesh(tile):
     timer = time.time()
     UI.vprint(0, "Querying", url, "...")
     try:
-        r = requests.get(url, timeout=30)
+        r = requests.get(url, timeout=30,
+                         headers={"User-Agent": user_agent})
         if r.status_code == 200:
             UI.vprint(0, "We've got something !")
             with open(

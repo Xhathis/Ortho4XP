@@ -170,10 +170,7 @@ def main(argv):
           f"(~1 min each, one request at a time).", flush=True)
     OSM._prefer_ipv4_without_ipv6_route()
     session = requests.Session()
-    session.headers.update({
-        "User-Agent":
-            f"Ortho4XP/{OSM.O4XP_VERSION} (https://github.com/shred86/Ortho4XP)"
-    })
+    session.headers.update({"User-Agent": OSM.user_agent})
     rows, changed_tiles, failed_tiles = [], [], []
     timer = time.time()
     try:

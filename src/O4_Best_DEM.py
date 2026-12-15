@@ -323,7 +323,7 @@ def make_tile(lat, lon, hgt_file, session=None):
     if not has_gdal:
         UI.lvprint(1, "    ERROR: the Best terrain source needs Gdal.")
         return FAILED
-    session = session or requests.Session()
+    session = session or ARCTIC._session()
     gdal.SetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
     (nx, ny) = ARCTIC.tile_grid(lat)
     bounds = ARCTIC._bounds(lat, lon, nx, ny)
