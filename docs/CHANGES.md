@@ -89,6 +89,12 @@ Settings marked *opt-in* are off by default.
   one provider per snowy region, covers follow the texture they lie in),
   `sharpest_imagery`, `colour_field`, `lake_fade`, `lake_seams`,
   `sea_seams`, `remove_watermarks`.
+- `grey_placeholders` (*opt-in*): GO2's grey-white grain pieces over
+  water (and on land where no snow falls), which it serves instead of a
+  photo without an error, are taken from the `imagery_fallback`
+  providers, colour matched to the water around them; white that GO2
+  also shows four levels lower (ice, glaciers, salt pans) is left
+  (#207).
 
 ## X-Plane 12 water
 
