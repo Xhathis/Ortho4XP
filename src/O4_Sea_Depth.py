@@ -130,9 +130,11 @@ def make_tile(lat, lon):
     return True
 
 
-def _grid(lat, lon):
+def _grid(lat, lon, consequence="its sea colour fades by the distance"
+          " to the shore only."):
     """(array, bounds) of the tile's elevations (m, the sea negative), or
-    None if they cannot be had."""
+    None if they cannot be had (logged once, with consequence: what the
+    caller does without them)."""
     key = (lat, lon)
     with _lock:
         if key in _grids:
@@ -155,8 +157,7 @@ def _grid(lat, lon):
                 pass
             UI.lvprint(1, "   WARNING: no sea depth for tile",
                        FNAMES.short_latlon(lat, lon),
-                       f"({type(e).__name__}: {e}): its sea colour fades",
-                       "by the distance to the shore only.")
+                       f"({type(e).__name__}: {e}):", consequence)
             return None
         _grids[key] = (a, _bounds(lat, lon))
         return _grids[key]

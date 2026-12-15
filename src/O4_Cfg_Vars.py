@@ -178,6 +178,12 @@ cfg_app_vars = {
         "default": False,
         "hint": "XP12 water: the photo's colour under the sea is also kept where the sea is shallow (and within 300 m of the shore, as without it): sand banks, reefs and sills keep their colour. Shallow by NOAA ETOPO 2022 (under 10 m, faded by 30 m; read once per tile, a few hundred kB) or by the photo itself (its water lighter than X-Plane's deep colour), in both cases only where the photo's colour is a clear water's (turquoise to green; not grey placeholders, haze or clouds). Offshore textures where ETOPO has less than 500 m are judged on a small preview first. Applied in step 3.",
     },
+    "sea_bathymetry": {
+        "module": "SEAF",
+        "type": bool,
+        "default": False,
+        "hint": "XP12 water: X-Plane draws its water over the sea floor of a raster in the DSF, copied from the Global Scenery, where it is only a ramp from the shore to 50 m (the Virgin Islands' banks are 50 m deep there); the size of the waves follows it. The measured depth replaces it at sea: EMODnet (about 115 m; European seas, Iceland, Greenland and the North Atlantic from 25 N, east of 70.5 W; a few MB per tile, kept in Elevation_data) or NOAA ETOPO 2022 elsewhere, down to 50 m as X-Plane's own. Waves are scaled by that depth as in X-Plane's own scenery (before: open ocean waves up to every beach). Changes the DSF only, not the textures. Applied in step 3.",
+    },
     "remove_watermarks": {
         "module": "IMG",
         "type": bool,
@@ -509,6 +515,7 @@ list_app_vars = [
     "lake_seams",
     "sea_seams",
     "sea_depth_fade",
+    "sea_bathymetry",
     "remove_watermarks",
     "xp_flatten_airports",
     "ovl_exclude_pol",
