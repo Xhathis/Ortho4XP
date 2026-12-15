@@ -228,10 +228,17 @@ snow_free_pieces = {}
 BLUE_PIECE = 0.4  # a piece is blue with this share of blue-cast pixels
 BLUE_PIECES_MIN = 40  # of 256
 BLUE_VEG_MAX = 0.02  # vegetation share in the blue pieces, at most
-# {tile coords: {file name: {"dir", "attrs", "now", "blue"}}}: the snowy
-# textures downloaded in this run, and the winter blue ones ("blue" True);
-# "now" is the snow share of the JPG written.
+# {tile coords: {file name: {"dir", "attrs", "now", "snowy", "blue"}}}:
+# the textures downloaded in this run where snow is possible; "snowy":
+# own snow >= SNOW_MIN, "blue": winter blue (#204), "now": the snow share
+# of the JPG written. The others are there for #205 (a higher level's
+# texture follows the one it lies in).
 snow_seen = {}
+# #205: the Innsbruck airport cover (ZL18, GO2) stayed a patchwork of
+# winter, autumn and summer captures over the ZL16 texture #204 took
+# from Arc. Arc's ZL18 there differed from its ZL16 by 1.6-2.1 per
+# channel at 128 px (the same capture), Arc@ and BI by 22-71.
+COVER_SAME = 8.0
 snow_region_lock = threading.Lock()
 
 # #180: every texture's colour is drawn toward one reference at a coarse
@@ -2074,25 +2081,40 @@ def _join_snow_region(tile_coords, name, rec, code):
     """Fetch texture name from provider code and write it over its JPG if
     it has real detail at the asked level and no more snow than the JPG
     has now (#203). Returns 1 if written."""
-    alt = providers_dict.get(code)
-    (x, y, zl, _) = rec["attrs"]
-    if (alt is None or alt.get("grid_type") != "webmercator"
-            or int(alt.get("max_zl", zl)) < zl
-            or not fallback_covers(alt, x + 8, y + 8, zl)):
-        return 0
-    report = ImageryReport()
-    (ok, image) = build_texture_from_tilbox((x, y, x + 16, y + 16), zl, alt,
-                                            report=report)
-    if UI.red_flag or not ok or report.down_sample:
-        return 0
-    dc = _detail_and_contrast(image)
-    if not dc or dc[0] < ENLARGED_DETAIL:
+    image = _whole_from(rec, code)
+    if image is None:
         return 0
     if snow_share(image) > rec["now"] + SNOW_TIE:
         return 0
     # a winter blue texture (#204) gains nothing from another winter
     if rec.get("blue") and winter_blue(image):
         return 0
+    return _take_whole(tile_coords, name, rec, code, image)
+
+
+def _whole_from(rec, code):
+    """The texture of rec fetched whole from provider code, or None if that
+    provider lacks it or has no real detail there (#203)."""
+    alt = providers_dict.get(code)
+    (x, y, zl, _) = rec["attrs"]
+    if (alt is None or alt.get("grid_type") != "webmercator"
+            or int(alt.get("max_zl", zl)) < zl
+            or not fallback_covers(alt, x + 8, y + 8, zl)):
+        return None
+    report = ImageryReport()
+    (ok, image) = build_texture_from_tilbox((x, y, x + 16, y + 16), zl, alt,
+                                            report=report)
+    if UI.red_flag or not ok or report.down_sample:
+        return None
+    dc = _detail_and_contrast(image)
+    if not dc or dc[0] < ENLARGED_DETAIL:
+        return None
+    return image
+
+
+def _take_whole(tile_coords, name, rec, code, image):
+    """Write image over the JPG of texture name, now provider code's whole
+    texture. Returns 1 if written."""
     out_file = os.path.join(rec["dir"], name)
     tmp_file = FNAMES.temp_path_for(out_file)
     try:
@@ -2110,7 +2132,8 @@ def _join_snow_region(tile_coords, name, rec, code):
         # the whole texture is the other provider's now (as in
         # download_jpeg_ortho's swap): its own pieces' notes go
         snow_free_imgs.setdefault(tile_coords, {})[name] = code
-        for d in (snow_free_pieces, fallback_imgs, coarse_imgs):
+        for d in (snow_free_pieces, fallback_imgs, coarse_imgs,
+                  sharper_imgs):
             d.get(tile_coords, {}).pop(name, None)
         for d in (incomplete_imgs, no_data_imgs):
             lst = d.get(tile_coords, [])
@@ -2119,37 +2142,149 @@ def _join_snow_region(tile_coords, name, rec, code):
     return 1
 
 
-def snow_free_regions(tile, workers=1):
-    """Give each group of adjacent snowy textures of this run one provider
-    (#203); after the tile's downloads, before their conversions. Returns
-    the number of textures fetched again."""
-    tile_coords = FNAMES.short_latlon(tile.lat, tile.lon)
-    seen = snow_seen.pop(tile_coords, {})
-    sharper = sharper_imgs.get(tile_coords, {})
-    seen = {n: r for (n, r) in seen.items() if n not in sharper}
-    jobs = snow_regions({n: r["attrs"] for (n, r) in seen.items()},
-                        snow_free_imgs.get(tile_coords, {}),
-                        joiners={n for (n, r) in seen.items()
-                                 if r.get("blue")})
-    if not jobs:
-        return 0
-    UI.vprint(1, f"-> Snow regions: {len(jobs)} texture(s) asked from "
-                 "their region's provider.")
-    joined = [0]
+def cover_follow(textures, codes):
+    """[(file name, provider code, container's file name)]: the textures
+    of a higher zoom level (airport covers, zones) that lie in a texture of
+    this run taken whole from another provider (codes: {file name: code}),
+    with that code, unless they have it already (#205). textures: {file
+    name: (til_x, til_y, zoomlevel, provider code)}. The container is the
+    texture of the nearest lower level there."""
+    where = {(zl, x, y): name for (name, (x, y, zl, _)) in textures.items()}
+    levels = sorted({k[0] for k in where})
+    jobs = []
+    for (name, (x, y, zl, prov)) in sorted(textures.items()):
+        for low in reversed([z for z in levels if z < zl]):
+            d = zl - low
+            outer = where.get((low, (x >> d) // 16 * 16, (y >> d) // 16 * 16))
+            if outer is None:
+                continue
+            code = codes.get(outer)
+            if code and codes.get(name, prov) != code:
+                jobs.append((name, code, outer))
+            break
+    return jobs
 
-    def task(name, code):
-        if not UI.red_flag and _join_snow_region(tile_coords, name,
-                                                 seen[name], code):
+
+def same_capture(image, outer_image, outer_attrs, attrs):
+    """Mean RGB difference (0-255) between image (the texture at attrs) and
+    the part of outer_image (the texture at outer_attrs, a lower zoom
+    level) it covers, both at 128 px (#205)."""
+    (x, y, zl, _) = attrs
+    (ox, oy, ozl, _) = outer_attrs
+    k = 2 ** (zl - ozl)
+    (w, h) = outer_image.size
+    (fx, fy) = ((x - ox * k) / (16 * k), (y - oy * k) / (16 * k))
+    box = (round(fx * w), round(fy * h), round((fx + 1 / k) * w),
+           round((fy + 1 / k) * h))
+    a = numpy.asarray(outer_image.convert("RGB").crop(box).resize(
+        (128, 128), Image.Resampling.BOX), dtype=numpy.float32)
+    b = numpy.asarray(image.convert("RGB").resize(
+        (128, 128), Image.Resampling.BOX), dtype=numpy.float32)
+    return float(numpy.abs(a - b).mean())
+
+
+def _follow_cover(tile_coords, name, rec, code, outer_name, outer_rec):
+    """Take texture name whole from provider code, the provider of the
+    lower level texture it lies in, if code has real detail there and the
+    same capture as that texture's JPG (#205): the snow test of that
+    texture holds then for this one too (at ZL18 Arc's bright roofs and
+    rock at Innsbruck counted as up to 24% snow). Returns 1 if written."""
+    image = _whole_from(rec, code)
+    if image is None:
+        return 0
+    try:
+        with Image.open(os.path.join(outer_rec["dir"], outer_name)) as im:
+            outer_image = im.convert("RGB")
+    except (OSError, ValueError):
+        return 0
+    if same_capture(image, outer_image, outer_rec["attrs"],
+                    rec["attrs"]) > COVER_SAME:
+        return 0
+    return _take_whole(tile_coords, name, rec, code, image)
+
+
+def _run_jobs(task, jobs, workers):
+    done = [0]
+
+    def counted(*job):
+        if not UI.red_flag and task(*job):
             with snow_region_lock:
-                joined[0] += 1
+                done[0] += 1
         return 1
 
     jobs_queue = queue.Queue()
     for job in jobs:
         jobs_queue.put(job)
-    parallel_execute(task, jobs_queue, max(1, workers))
-    UI.vprint(1, f"   {joined[0]} of them joined their region.")
-    return joined[0]
+    parallel_execute(counted, jobs_queue, max(1, workers))
+    return done[0]
+
+
+def snow_free_regions(tile, workers=1):
+    """Give each group of adjacent snowy textures of this run one provider
+    (#203), and the textures of a higher zoom level the provider of the
+    one they lie in (#205); after the tile's downloads, before their
+    conversions. Returns the number of textures fetched again."""
+    tile_coords = FNAMES.short_latlon(tile.lat, tile.lon)
+    seen = snow_seen.pop(tile_coords, {})
+    sharper = sharper_imgs.get(tile_coords, {})
+    snowy = {n: r for (n, r) in seen.items() if n not in sharper
+             and (r.get("snowy", True) or r.get("blue"))}
+    jobs = snow_regions({n: r["attrs"] for (n, r) in snowy.items()},
+                        snow_free_imgs.get(tile_coords, {}),
+                        joiners={n for (n, r) in snowy.items()
+                                 if r.get("blue")})
+    total = 0
+    if jobs:
+        UI.vprint(1, f"-> Snow regions: {len(jobs)} texture(s) asked from "
+                     "their region's provider.")
+        joined = _run_jobs(
+            lambda n, c: _join_snow_region(tile_coords, n, seen[n], c),
+            jobs, workers)
+        UI.vprint(1, f"   {joined} of them joined their region.")
+        total += joined
+    # #205: a higher level follows the texture it lies in, level by level
+    # (a ZL18 cover in a ZL17 zone in a ZL16 texture)
+    attrs = {n: r["attrs"] for (n, r) in seen.items()}
+    followed = set()
+    asked = 0
+    for zl in sorted({a[2] for a in attrs.values()})[1:]:
+        if UI.red_flag:
+            break
+        level = [j for j in cover_follow(
+                     attrs, dict(snow_free_imgs.get(tile_coords, {})))
+                 if attrs[j[0]][2] == zl]
+        asked += len(level)
+
+        def follow(n, c, outer):
+            if _follow_cover(tile_coords, n, seen[n], c, outer, seen[outer]):
+                with snow_region_lock:
+                    followed.add(n)
+                return 1
+            return 0
+
+        _run_jobs(follow, level, workers)
+    if asked:
+        UI.vprint(1, f"-> Covers: {asked} texture(s) asked from the provider "
+                     f"of the texture they lie in, {len(followed)} took it.")
+        total += len(followed)
+    if followed and not UI.red_flag:
+        # the followed textures are swaps of their level's regions now:
+        # their snowy and winter blue neighbours join them
+        tried = {n for (n, _) in jobs}
+        again = {n: seen[n] for n in set(snowy) - tried} | {
+            n: seen[n] for n in followed}
+        more = snow_regions({n: r["attrs"] for (n, r) in again.items()},
+                            snow_free_imgs.get(tile_coords, {}),
+                            joiners={n for (n, r) in again.items()
+                                     if r.get("blue") and n not in followed})
+        if more:
+            joined = _run_jobs(
+                lambda n, c: _join_snow_region(tile_coords, n, seen[n], c),
+                more, workers)
+            UI.vprint(1, f"   {joined} of {len(more)} neighbour(s) joined "
+                         "them.")
+            total += joined
+    return total
 
 
 def piece_details(image, pieces=16):
@@ -2923,6 +3058,7 @@ def download_jpeg_ortho(
         if (snow_free_imagery and success and not UI.red_flag
                 and snow_possible(tile_coords)):
             own_snow = snow_share(big_image)
+            used = None
             # measured on the own capture, before any piece is swapped
             blue = (own_snow < SNOW_MIN and super_resol_factor == 1
                     and winter_blue(big_image))
@@ -2941,13 +3077,14 @@ def download_jpeg_ortho(
                 if used:
                     snow_free_pieces.setdefault(
                         tile_coords, {})[file_name] = used
-            if ((own_snow >= SNOW_MIN or blue) and super_resol_factor == 1
-                    and not UI.red_flag):
+            if super_resol_factor == 1 and not UI.red_flag:
                 snow_seen.setdefault(tile_coords, {})[file_name] = {
                     "dir": file_dir,
                     "attrs": (til_x_left, til_y_top, zoomlevel,
                               provider_code),
-                    "now": snow_share(big_image), "blue": blue}
+                    "now": (snow_share(big_image) if (alt or used)
+                            else own_snow),
+                    "snowy": own_snow >= SNOW_MIN, "blue": blue}
         if (sharpest_imagery and success and not UI.red_flag
                 and file_name not in snow_free_imgs.get(tile_coords, {})):
             alt = _sharper_texture(
