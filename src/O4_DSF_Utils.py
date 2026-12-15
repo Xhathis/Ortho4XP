@@ -18,6 +18,7 @@ import O4_Geo_Utils as GEO
 import O4_Mask_Utils as MASK
 import O4_Mesh_Utils as MESH
 import O4_Overlay_Utils as OVL
+import O4_Sea_Floor as SEAF
 import O4_UI_Utils as UI
 import O4_XP_Water as XPW
 
@@ -412,9 +413,13 @@ def create_terrain_file(
 ################################################################################
 
 ################################################################################
-def extract_elevation_and_bathymetry_data(lat, lon):
+def extract_elevation_and_bathymetry_data(lat, lon, sea_floor=None):
     """The XP12 raster atoms (names, elevation/bathymetry) of the tile's
     Global Scenery DSF, as (bDEMN, bDEMS).
+
+    sea_floor (an O4_Sea_Floor.Floor, sea_bathymetry): its sea floor replaces
+    Global Scenery's in the sea cells, and it keeps the final rasters for
+    the fetch ratio of the water vertices (#206).
 
     (b"", b"") when the Global Scenery has no DSF for this tile: the DSF is
     then built without rasters, with a logged NOTE (WARNING when
@@ -516,6 +521,7 @@ def extract_elevation_and_bathymetry_data(lat, lon):
                 bDEMS_orig = f.read(atom_len - 8)
                 bDEMS = b""
                 bELEV = b""
+                bINFO = b""
                 g = io.BytesIO(bDEMS_orig)
                 consumed = 8
                 i = 0
@@ -525,16 +531,32 @@ def extract_elevation_and_bathymetry_data(lat, lon):
                     bL = g.read(4)
                     sub_atom_len = struct.unpack("<I", bL)[0]
                     bDATA = g.read(sub_atom_len - 8)
+                    if sub_atom_len <= 100:
+                        # a DEMI atom: the format of the next DEMD (#206)
+                        bINFO = bDATA
                     if (sub_atom_len > 100):
                         i += 1
                         if (i == 1):
                             bELEV = bDATA
+                            info_elev = SEAF.raster_info(bINFO)
                         elif (i == 2):
                             # XP bathy data for inland water is only partial,
                             # we use a safe margin = DEM_elev - 2 to cope with it
                             bathy = numpy.frombuffer(bDATA, dtype=numpy.int16)
-                            safe  = numpy.frombuffer(bELEV, dtype=numpy.int16) - 2 
+                            elev = numpy.frombuffer(bELEV, dtype=numpy.int16)
+                            info = SEAF.raster_info(bINFO)
+                            if (sea_floor is not None and SEAF.usable(info)
+                                    and info == info_elev):
+                                shape = (info[3], info[2])
+                                bathy = sea_floor.sea_floor(
+                                    elev.reshape(shape), bathy.reshape(shape)
+                                ).ravel()
+                            safe  = elev - 2
                             bathy = numpy.minimum(bathy, safe)
+                            if (sea_floor is not None and SEAF.usable(info)
+                                    and info == info_elev):
+                                sea_floor.keep(elev.reshape(shape),
+                                           bathy.reshape(shape))
                             bDATA = bytes(bathy)
                     bDEMS += bH + bL + bDATA
                     consumed += sub_atom_len
@@ -715,7 +737,25 @@ def build_dsf(tile, download_queue):
     UI.vprint(1, "-> Computing bathymetry depth ratio bounds based on distance masks")
     node_bathy = BATHY.compute_depth_ratio_bounds_from_masks(
                             nbr_nodes, node_coords, node_types, tile)
-    
+
+    # The measured sea floor goes in the raster, and the fetch ratio of the
+    # water vertices comes from it (#206): the rasters are read before the
+    # pools then. Without the setting they are read where they always were.
+    # (not "floor": build_dsf uses math.floor)
+    sea_floor = None
+    rasters = None
+    if SEAF.sea_bathymetry:
+        sea_floor = SEAF.Floor(tile.lat, tile.lon)
+        rasters = extract_elevation_and_bathymetry_data(
+            tile.lat, tile.lon, sea_floor)
+        if rasters is None:
+            return 0
+
+    def fetch_ratio(n):
+        if sea_floor is None:
+            return 1
+        return sea_floor.fetch(node_coords[5 * n], node_coords[5 * n + 1])
+
     UI.vprint(1, "-> Computing point pools and texture requirements")
 
     # 5 Compute quadtree
@@ -1038,7 +1078,7 @@ def build_dsf(tile, download_queue):
                         # TODO (improve fetch values)
                         ratio_bathy = BATHY.set_depth_ratio(n, node_is_coast,
                                                             node_bathy, tile)
-                        ratio_fetch = 1
+                        ratio_fetch = fetch_ratio(n)
                         (idx_dsfpool, pos_in_pool) = pools.add(
                             idx_pool + pool_nbr,
                             node_icoords[5 * n : 5 * n + 5],
@@ -1078,7 +1118,7 @@ def build_dsf(tile, download_queue):
                     ratio_bathy = BATHY.set_depth_ratio(n, node_is_coast,
                                                         node_bathy, tile)
                     # TODO improve bathy and fetch ratio variety
-                    ratio_fetch = 1
+                    ratio_fetch = fetch_ratio(n)
                     (idx_dsfpool, pos_in_pool) = pools.add(
                         idx_node_to_idx_pool[n] + 2 * pool_nbr,
                         node_icoords[5 * n : 5 * n + 3],
@@ -1236,7 +1276,7 @@ def build_dsf(tile, download_queue):
                     # derived masks)
                     ratio_bathy = BATHY.set_depth_ratio(n, node_is_coast,
                                                         node_bathy, tile)
-                    ratio_fetch = 1
+                    ratio_fetch = fetch_ratio(n)
                     (idx_dsfpool, pos_in_pool) = pools.add(
                         idx_node_to_idx_pool[n] + 2 * pool_nbr,
                         node_icoords[5 * n : 5 * n + 3],
@@ -1296,7 +1336,8 @@ def build_dsf(tile, download_queue):
         bPROP += b"sim/creation_agent\0Patched by Ortho4XP\0"
 
     # Transfer DEM and bathymetry raster from Global Scenery tiles
-    rasters = extract_elevation_and_bathymetry_data(tile.lat, tile.lon)
+    if sea_floor is None:
+        rasters = extract_elevation_and_bathymetry_data(tile.lat, tile.lon)
     if rasters is None:
         return 0
     (bDEMN, bDEMS) = rasters
