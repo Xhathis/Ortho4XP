@@ -1,0 +1,121 @@
+# Changes in this fork
+
+What this fork changes compared with
+[shred86's Ortho4XP](https://github.com/shred86/Ortho4XP) 1.40 (commit
+`3cff870`), by area. The numbers (#N) are this fork's issue numbers; they
+appear in the commit messages, so `git log --grep "#N"` finds the change.
+Settings marked *opt-in* are off by default.
+
+## Errors are reported, not hidden
+
+- No bare `except:` left; a step that fails stops the tile with an ERROR
+  instead of building on (missing OSM layer, unreadable DEM, masks that
+  could not be built, a coastline that cannot be closed, a Global Scenery
+  DSF that cannot be read) (#7, #24, #50, #51).
+- Step 3 activates a tile only when it is complete: no missing or white
+  textures, a DSF built and checked (#34, #35, #157, #158).
+- The command line stops between steps on a failure and exits non-zero;
+  usage errors exit 2 (#59).
+- Files another run reads are written under a temporary name and moved
+  into place: DEM and imagery files, DDS, configs, masks, the airport
+  pickle (#49, #56, #165).
+- Warnings that only went to the console are in the log too (#36);
+  provider, extent and filter errors reach the GUI console.
+
+## Batch builds
+
+- A failed tile is skipped and the batch goes on, with a summary at the
+  end (#7).
+- `batch_parallel_tiles`: tiles built in parallel processes, in two
+  phases (steps 1-2, then 2.5-3 once a tile's neighbours have their
+  mesh) (#27, #28, #82).
+- Steps 1 and 3 are held back during Overpass or imagery outages and
+  tried again; a tile that lost step 1 to Overpass gets another try
+  (#44, #46, #78, #81, #112).
+- The GUI's tile window selects the tiles the last batch did not build
+  (#79).
+- Tile lists accept comments and a BOM (#108, #141).
+
+## OpenStreetMap data
+
+- Step 1 reads OSM data from local Geofabrik extracts, Overpass is the
+  backup (`osm_source`, `geofabrik_max_age`; #100, #101, #118, #127-#129).
+  `prepare_osm_extracts.py` prepares the extracts a list of tiles needs.
+- `osm_cache_max_age`: cached OSM layers older than this are refreshed
+  (#104); `check_osm_cache.py` reports the out-of-date ones (#77).
+- Overpass: one request per layer, other servers on failure, a dead
+  server skipped for all workers, 429 waits without counting as a failure,
+  answers naming missing nodes refused (#26, #80, #83, #99, #200, #201).
+- Water: intermittent and seasonal water is land; an old-style
+  multipolygon no longer floods its islands; `min_area` in km2 at every
+  latitude (#145, #149, #151).
+- Roads: link roads, living streets, light rail and taxilanes; the
+  levelling budget goes to the larger roads first (#152, #168).
+- The data services are told who asks (User-Agent with the fork's URL).
+
+## Elevation and mesh
+
+- Viewfinder at its best resolution with fallbacks; a tile in no archive
+  is sea; open-sea tiles are skipped after one check (#39-#41, #143).
+- `custom_dem`: ArcticDEM 10 m (#172), and "Best", the best terrain model
+  per tile (Kartverket, USGS 3DEP, ArcticDEM, else Viewfinder) (#186).
+- Triangle4XP meshes in a metric frame (#169); `mesh_error_tol` splits
+  triangles by their measured height error (#170); the bundled
+  `Triangle4XP.exe` has a 256 MB stack and reports a capped mesh (#32,
+  #75).
+- Fan hubs and slivers: a new vertex within the snap tolerance merges
+  into an existing one (#154, #155); one flat level per lake (#148).
+- `coast_snap_dem` (*opt-in*): the OSM coastline and lake shores snapped
+  to ArcticDEM's shore (#176, #177).
+
+## Airports
+
+- Airports X-Plane flattens are built flat with a 100 m ramp (#115,
+  #119); runways get a straight or gently shaped profile (#166).
+- An override pack, `yOrtho4XP_Airports`, carries those airports without
+  X-Plane's flatten, with their Global Airports 3D (#123, #124).
+- `aeroway=airstrip` lines are runways; lifecycle-prefixed tags are no
+  airport (#130, #161).
+
+## Imagery
+
+- `imagery_fallback`: other providers fill a provider's gaps before lower
+  zoom levels are used (#116, #117); enlarged pieces are replaced with a
+  fallback that has detail (#171).
+- Downloads retry 429/408/503 and corrupt images; a connection per thread
+  (#48, #86, #87).
+- Faroe Islands (FO, FOA) and Denmark (DF, DFA) providers.
+- *Opt-in* texture choices (#178-#205): `snow_free_imagery` (less snow,
+  one provider per snowy region, covers follow the texture they lie in),
+  `sharpest_imagery`, `colour_field`, `lake_fade`, `lake_seams`,
+  `sea_seams`, `remove_watermarks`.
+
+## X-Plane 12 water
+
+- Masked sea textures fade into X-Plane's own water colour offshore, so
+  textured and plain water meet without patches (#173), across texture
+  borders (#174).
+- `sea_depth_fade` (*opt-in*): the photo's colour stays over shallow sea
+  (#187, #193).
+- `sea_bathymetry` (*opt-in*): the DSF's sea floor raster takes the
+  measured depth (EMODnet in European and Arctic seas, NOAA ETOPO 2022
+  elsewhere) instead of the Global Scenery's 50 m ramp, and the waves are
+  scaled by that depth (#206).
+- DSF: 32-bit quadtree positions for deep pools, overflow pools, sea
+  nodes of walled-in triangles (#146, #153, #164).
+
+## Settings and GUI
+
+- Setting values are read as data, not code; a bad value is a WARNING
+  (#72, #84); a zone is saved in every tile config it overlaps (#74).
+- `keep_dsf_backup` keeps the previous DSF as `.dsf.bak` (#125);
+  `tile_check` checks each new DSF (#157).
+- The GUI loads and saves the configuration of the tile it shows (#160).
+
+## Tools and tests
+
+- `tools/`: `batch_run.py`, `tile_lint.py`, `unused_textures.py` and
+  `run_chunks.ps1` for large builds (see the README).
+- About 1,300 pytest unit tests; they run in an empty temporary folder
+  and never touch your tiles, caches or config.
+- `install_windows.bat` sets up Python 3.13 with the bundled wheels.
