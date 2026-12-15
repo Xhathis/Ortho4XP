@@ -149,6 +149,22 @@ Run these from the Ortho4XP folder, with Ortho4XP's Python:
   out of date.
 - `Ortho4XP.py LAT LON [provider zl]` builds one tile without the GUI.
 
+For large builds, in `tools\` (any folder; `--help` for details):
+
+- `batch_run.py LIST [--provider GO2] [--zl 16] [--steps ...]` builds a
+  list of tiles (one `+LL+LLL` per line) as the GUI's batch does, with
+  each tile's own config.
+- `tile_lint.py TILES_DIR [tiles] [--list LIST]` checks built DSFs
+  without X-Plane: fan hubs, triangle density, texture coordinates, point
+  pools, missing terrain or texture files, NaN, land built flat at 0 m.
+  Read only; exit code 1 if a tile is flagged.
+- `unused_textures.py TILES_DIR LIST [--apply]` lists the textures and
+  terrain files a tile's current DSF no longer uses (after a zoom level
+  or zone change); `--apply` deletes them.
+- `run_chunks.ps1 -Lists a.txt,b.txt,...` runs the three above chunk
+  after chunk and stops before the next chunk at the first failed or
+  flagged tile.
+
 ## Installation (Windows)
 
 1. Install [Python 3.13](https://www.python.org/downloads/). The bundled

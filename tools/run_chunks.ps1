@@ -1,0 +1,64 @@
+# tools\run_chunks.ps1 -Lists <list1>,<list2>,... [-Provider GO2] [-Zl 16] [-Python <exe>]
+#
+# A large rebuild in chunks, one tile list after another. Per chunk:
+#   1. tools\batch_run.py <list>      steps 1-3 and the overlays
+#   2. tools\tile_lint.py on its tiles (fan hubs, density, UVs, pools, ...)
+#   3. tools\unused_textures.py       dry run: what the new DSFs no longer use
+# It stops before the next chunk when the batch did not end normally, a
+# tile failed, Ortho4XP's own tile check warned or tile_lint flagged a
+# tile: something to look at before building more. Logs:
+# <list without .txt>.<step>.log next to each list, and a summary in
+# run_chunks.summary.log next to the first list.
+# Nothing runs while another Ortho4XP run is active.
+param(
+    [Parameter(Mandatory = $true)][string[]]$Lists,
+    [string]$Provider = 'GO2',
+    [int]$Zl = 16,
+    [string]$Python = ''
+)
+$root = Split-Path $PSScriptRoot -Parent
+if (-not $Python) {
+    $Python = Join-Path $root 'venv\Scripts\python.exe'
+    if (-not (Test-Path $Python)) { $Python = 'python' }
+}
+$tiles = Join-Path $root 'Tiles'
+$summary = Join-Path (Split-Path (Resolve-Path $Lists[0]).Path -Parent) 'run_chunks.summary.log'
+function Say($m) {
+    $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $m"
+    $line | Add-Content $summary
+    Write-Host $line
+}
+function Busy {
+    Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+        Where-Object { $_.CommandLine -match 'Ortho4XP\.py|batch_run\.py|tile_lint\.py' }
+}
+function Run($argList, $log) {
+    # python's own exit code; its output to the log only
+    $p = Start-Process -FilePath $Python -ArgumentList $argList -WorkingDirectory $root `
+        -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    return $p.ExitCode
+}
+foreach ($list in $Lists) {
+    $list = (Resolve-Path $list).Path
+    $base = $list -replace '\.txt$', ''
+    $b = Busy
+    if ($b) { Say "another run is active (PIDs $($b.ProcessId -join ',')): $list NOT started"; exit 1 }
+    Say "chunk $list : start"
+    $null = Run @('-u', "`"$PSScriptRoot\batch_run.py`"", "`"$list`"", '--provider', $Provider, '--zl', $Zl) "$base.batch.log"
+    $ended = Select-String -Path "$base.batch.log" -Pattern 'build_tile_list returned' -Quiet
+    $res = Select-String -Path "$base.batch.log" -Pattern 'Tiles built: (\d+), failed: (\d+)' | Select-Object -Last 1
+    if (-not $ended -or -not $res) { Say "  batch did not end normally, see $base.batch.log: STOP"; exit 1 }
+    $failed = [int]$res.Matches[0].Groups[2].Value
+    Say "  batch: $($res.Line.Trim())"
+    $chk = Select-String -Path "$base.batch.log" -Pattern 'Tile check warnings: (\d+)' | Select-Object -Last 1
+    if ($chk) { Say "  Ortho4XP $($chk.Line.Trim())" }
+    $rc = Run @('-u', "`"$PSScriptRoot\tile_lint.py`"", "`"$tiles`"", '--list', "`"$list`"", '--json', "`"$base.lint.jsonl`"") "$base.lint.log"
+    Say "  lint: $(Get-Content "$base.lint.log" -Tail 1)"
+    $null = Run @('-u', "`"$PSScriptRoot\unused_textures.py`"", "`"$tiles`"", "`"$list`"") "$base.unused.log"
+    Say "  unused (dry run): $(Get-Content "$base.unused.log" -Tail 1)"
+    if ($failed -gt 0) { Say "  $failed tile(s) failed: STOP before the next chunk"; exit 1 }
+    if ($chk) { Say "  Ortho4XP's tile check warned, see $base.batch.log: STOP before the next chunk"; exit 1 }
+    if ($rc -ne 0) { Say "  tile_lint flagged tiles, see $base.lint.log: STOP before the next chunk"; exit 1 }
+    Say "chunk $list : done, clean"
+}
+Say "all chunks done"
