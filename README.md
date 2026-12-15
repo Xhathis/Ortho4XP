@@ -21,9 +21,10 @@ This fork set out to make large batch builds trustworthy:
 - let a batch of hundreds of tiles run unattended.
 
 It has built about 1,700 tiles: Scandinavia, Iceland, Greenland, Canada,
-Alaska, the Alps, Patagonia and islands worldwide. More than 160 issues are
+Alaska, the Alps, Patagonia and islands worldwide. More than 200 issues are
 fixed. A few of them were upstream bugs that damaged built tiles without any
-message. 975 unit tests cover the fixes.
+message. About 1,300 unit tests cover the fixes. The full list, by area, is
+in [docs/CHANGES.md](docs/CHANGES.md).
 
 > **Platform:** developed and tested on **Windows** with Python 3.13 only.
 > The Linux and macOS code paths are kept but not tested here, and their
