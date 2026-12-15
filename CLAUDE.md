@@ -85,14 +85,14 @@ something.
   `os.name`) or the bundled `.exe` tools, and "CHANGES OUTPUT" when a
   normal build's DSF or masks change (needs a new baseline).
 - Commit or push only when the user asks.
-- New issues are numbered on (next: #204). An open one is listed under
+- New issues are numbered on (next: #205). An open one is listed under
   "Open issues" here; once fixed, its entry and test results move to
   `docs/claude-history.md` (Known issues, Test results).
 
 ## Testing method
 
 1. **Unit tests:** `venv\Scripts\python.exe -m pytest` (repo root, ~30 s,
-   1249 tests on dev d6ee7eb with #203). `tests/conftest.py` switches
+   1258 tests on dev 3096237 with #204). `tests/conftest.py` switches
    to an empty temp folder before any O4 module is imported, so tests
    never touch the user's data. Run them before every commit; add a test
    before changing a pure function; new tests should fail on dev where
@@ -276,7 +276,18 @@ something.
   deleted in the 2026-11-25 and 2026-12-07 cleanups (the next build of
   a tile writes a new one).
 
-## Current state (2026-12-14)
+## Current state (2026-12-15)
+
+- `dev` = `test` = 3096237 (2026-12-15), pushed: + #204
+  (snow_free_imagery: a texture whose own capture is GO2 winter in
+  low sun, shaded snow blue and no snow either test sees, joins a
+  #203 region through a swapped neighbour; never starts or bridges
+  one). Checks: 1258 tests, pyflakes 0, regression PASS
+  (byte-identical), sims 15/15. Lab199 runs #204 src now (#203 src
+  and the #203 +47+011 outputs in `lab199\before204`); +47+011
+  rebuilt twice (#203: cyan BI texture now Arc; #204: the two
+  Innsbruck winter textures now Arc; lint ok, sheets
+  `fix203_innsbruck.jpg`, `fix204_innsbruck.jpg`).
 
 - `dev` = `test` = d6ee7eb (2026-12-14 night), pushed: + #203
   (snow_free_imagery: after a tile's downloads, edge-sharing snowy
@@ -473,6 +484,10 @@ something.
   colour is levelled (the Abaco L's foot: half the seabed detail; a
   contrast-restore pass did not work, see the history); capture seams
   on land are not handled.
+- **Leftover of #204:** the ZL18 airport cover at Innsbruck (GO218)
+  keeps the winter capture in its southern rows: regions do not
+  cross zoom levels. A winter capture with no white snow nearby is
+  not caught either (the rule acts only next to snow swaps).
 
 ## Coding style
 

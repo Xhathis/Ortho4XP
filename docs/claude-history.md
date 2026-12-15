@@ -3449,6 +3449,32 @@ fix/enlarged-imagery before its edge rule. Report
   (`tests/test_snow_regions.py`, the functions are new); 1249 tests,
   pyflakes 0, regression PASS `fix203-d25f724+overlay`
   byte-identical, sims 15/15 (`sims_fix203.log`), lint +64-018 ok.
+- **#204 winter-blue textures** (2026-12-15, branch fix/winter-blue,
+  dev 3096237): lab +47+011 rebuilt with #203 (52 min; swaps BI 18 ->
+  5, the cyan 22992_34816 now Arc) still had GO2 winter squares at
+  Innsbruck: 22976_34816 (Inn valley) and 22992_34832. GO2 shows
+  shaded snow there as blue (median 60/88/109); snow_share 1.7%, so
+  neither snow test saw it. Colour alone fails: Bavarian summer haze
+  has blue forests (vegetation 3-19% in its blue pieces, separable),
+  but Slovenian haze forests have 0.7% and pass. Location separates
+  them: the winter textures border swapped ones. Census note:
+  production DDS carry the XP12 water colour (#173), measure on JPGs.
+  Fix: `winter_blue(image)` (1024 px, 16x16 pieces; a piece is blue
+  with > 40% pixels b - r > 30, b > g + 5, min > 35, and water_cells
+  < 0.3; >= 40 blue pieces with vegetation <= 2% in them), computed
+  in `download_jpeg_ortho` on the own capture before any swap and
+  stored as "blue" in `snow_seen`. `snow_regions(..., joiners)`:
+  joiners never form or bridge groups; a group with swaps reaches
+  adjacent joiners by BFS (joiner to joiner allowed).
+  `_join_snow_region` refuses an alternative that is itself winter
+  blue. Lab +47+011 again (49 min): 16 asked, 10 joined; the only
+  changed swaps are the two winter textures, now Arc (sheet
+  `lab199\fix204_innsbruck.jpg`); lint ok. Other lab tiles: +64-018 has
+  no blue textures next to swaps, +66+013 and +18-065 no whole
+  swaps. 9 tests (`tests/test_winter_blue.py`); 1258 tests, pyflakes
+  0, regression PASS `fix204-7fb56bc+overlay` byte-identical, sims
+  15/15 (`sims_fix204.log`). Left: the ZL18 airport cover (GO218)
+  keeps winter rows (regions stay within one ZL).
 
 ## Performance notes (measured 2026-11-03, cached +55+012, 24 cores)
 
