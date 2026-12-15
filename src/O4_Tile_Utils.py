@@ -330,6 +330,7 @@ def build_tile(tile, white_retry_follows=False):
     IMG.downloaded_imgs.pop(tile_coords, None)
     IMG.snow_free_imgs.pop(tile_coords, None)
     IMG.snow_free_pieces.pop(tile_coords, None)
+    IMG.grey_pieces.pop(tile_coords, None)
     IMG.snow_seen.pop(tile_coords, None)
     IMG.sharper_imgs.pop(tile_coords, None)
     IMG.watermark_imgs.pop(tile_coords, None)
@@ -405,6 +406,7 @@ def build_tile(tile, white_retry_follows=False):
     _note_fallback_imagery(tile, IMG.fallback_imgs.get(tile_coords, {}))
     _note_snow_free_imagery(tile, IMG.snow_free_imgs.get(tile_coords, {}))
     _note_snow_free_pieces(tile, IMG.snow_free_pieces.get(tile_coords, {}))
+    _note_grey_pieces(tile, IMG.grey_pieces.get(tile_coords, {}))
     _note_sharper_imagery(tile, IMG.sharper_imgs.get(tile_coords, {}))
     _note_watermarks(tile, IMG.watermark_imgs.pop(tile_coords, {}))
     CF.inland_water.pop(tile_coords, None)  # up to ~100 MB for a large tile
@@ -922,7 +924,7 @@ def imagery_entries(tile_coords):
     the asked level} for the textures downloaded in this run (#185):
     "fallback" [codes] (#117, #171), "coarse" lowest ZL (#116),
     "snow_free" code (#178), "snow_pieces" {code: pieces} (#179),
-    "sharper" code (#189). A
+    "sharper" code (#189), "grey_pieces" {code: pieces} (#207). A
     downloaded texture without any of them maps to {}."""
     entries = {}
     for name in IMG.downloaded_imgs.get(tile_coords, ()):
@@ -935,6 +937,8 @@ def imagery_entries(tile_coords):
             e["snow_free"] = IMG.snow_free_imgs[tile_coords][name]
         if name in IMG.snow_free_pieces.get(tile_coords, {}):
             e["snow_pieces"] = dict(IMG.snow_free_pieces[tile_coords][name])
+        if name in IMG.grey_pieces.get(tile_coords, {}):
+            e["grey_pieces"] = dict(IMG.grey_pieces[tile_coords][name])
         if name in IMG.sharper_imgs.get(tile_coords, {}):
             e["sharper"] = IMG.sharper_imgs[tile_coords][name]
         entries[os.path.splitext(name)[0]] = e
@@ -1030,6 +1034,21 @@ def _note_snow_free_imagery(tile, used):
         FNAMES.short_latlon(tile.lat, tile.lon), "were taken from",
         ", ".join(codes), "for less snow (snow_free_imagery), e.g.",
         sorted(used)[0] + ".",
+    )
+
+
+def _note_grey_pieces(tile, used):
+    """One logged NOTE for GO2's grey placeholder pieces replaced inside
+    textures ({file name: {code: pieces}}, IMG.grey_pieces, #207)."""
+    if not used:
+        return
+    codes = sorted({c for d in used.values() for c in d})
+    pieces = sum(n for d in used.values() for n in d.values())
+    UI.lvprint(
+        0, "   NOTE:", pieces, "grey placeholder piece(s) in", len(used),
+        "texture(s) of tile", FNAMES.short_latlon(tile.lat, tile.lon),
+        "were taken from", ", ".join(codes),
+        "(grey_placeholders), e.g.", sorted(used)[0] + ".",
     )
 
 

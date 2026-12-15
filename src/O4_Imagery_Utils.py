@@ -20,6 +20,7 @@ import O4_Lake_Seams as SEAMS
 import O4_Sea_Seams as SEA_SEAMS
 import O4_File_Names as FNAMES
 import O4_Geo_Utils as GEO
+import O4_Grey_Pieces as GREY
 import O4_Mask_Utils as MASK
 import O4_Mesh_Utils as MESH
 import O4_OSM_Utils as OSM
@@ -206,6 +207,13 @@ PIECE_WATER_DIFF = 0.1  # a fallback piece whose water differs from the
 # texture's in more of its cells stays out (a reservoir at another level)
 # {tile coords: {file name: {provider code: pieces}}} (#179).
 snow_free_pieces = {}
+# Grey placeholders (#207, O4_Grey_Pieces): GO2's grey-white grain pieces
+# over water replaced by the first imagery_fallback provider with a clean
+# piece there, colour matched on the pieces around them. Step 3 only (the
+# mesh tells where the water is).
+grey_placeholders = False
+# {tile coords: {file name: {provider code: pieces}}} (#207).
+grey_pieces = {}
 # Snow regions (#203, same setting): textures are swapped one by one, so an
 # ice cap became a patchwork of BI, Arc and Arc@ squares among GO2's white
 # ones, with straight seams (+64-018, lab199: 52 BI, 39 Arc, 18 Arc@). After
@@ -2133,7 +2141,7 @@ def _take_whole(tile_coords, name, rec, code, image):
         # download_jpeg_ortho's swap): its own pieces' notes go
         snow_free_imgs.setdefault(tile_coords, {})[name] = code
         for d in (snow_free_pieces, fallback_imgs, coarse_imgs,
-                  sharper_imgs):
+                  sharper_imgs, grey_pieces):
             d.get(tile_coords, {}).pop(name, None)
         for d in (incomplete_imgs, no_data_imgs):
             lst = d.get(tile_coords, [])
@@ -2561,7 +2569,7 @@ def other_water(own, alt, cells=16):
     return float(numpy.mean(wet(own) != wet(alt)))
 
 
-def ring_field(own, alt, block, have, cells=8):
+def ring_field(own, alt, block, have, cells=8, keep_water=False):
     """alt (float RGB array of a region of whole pieces) with the colour
     difference to own, measured where both show snow-free ground outside
     the block and spread smoothly into it, added (#179); None if there is
@@ -2570,7 +2578,10 @@ def ring_field(own, alt, block, have, cells=8):
     difference is filled in from ever wider Gaussians (0.7 to 6 pieces),
     so the colour leans on the nearest ground and a gradient across the
     block stays one. A single gain per block left rectangles of another
-    tint on +66+014's mountains (2026-12-11)."""
+    tint on +66+014's mountains (2026-12-11). keep_water: water counts as
+    ground and pale grey does not (#207: a placeholder on the sea is
+    matched on the sea around it; its grey edge and glint beside it made
+    Arc@'s dark sea at +66+013 a grey-green smear)."""
     (h, w) = block.shape
     (H, W) = own.shape[:2]
     (sy, sx) = (H // (h * cells), W // (w * cells))
@@ -2592,6 +2603,9 @@ def ring_field(own, alt, block, have, cells=8):
         (g, b) = (a[..., 1], a[..., 2])
         white = (mn > 170) & (sat < 0.15)
         shade = (mn > SHADE_MIN) & (sat < SHADE_SAT) & (b >= g - 4)
+        if keep_water:
+            pale = (sat < 0.12) & (a.mean(axis=2) > 120)
+            return white | shade | pale
         return white | shade | water_cells(a, spread)
 
     (ol, al) = (low(own), low(alt))
@@ -2634,13 +2648,8 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
     shade_g = piece_snow(big_image, pieces=nx, kind="shade")
     grid = white_g + shade_g
     used = {}
-    alts = [providers_dict[c] for c in imagery_fallback
-            if c in providers_dict and providers_dict[c] is not provider
-            and providers_dict[c].get("grid_type") == "webmercator"
-            and providers_dict[c].get("tile_size", 256) == size
-            and int(providers_dict[c].get("max_zl", zoomlevel)) >= zoomlevel
-            and fallback_covers(providers_dict[c], (x0 + x1) / 2,
-                                (y0 + y1) / 2, zoomlevel)]
+    alts = _alt_providers(provider, zoomlevel, (x0 + x1) / 2, (y0 + y1) / 2,
+                          size)
     if not alts:
         return {}
     session = texture_session(4)
@@ -2738,6 +2747,194 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
     finally:
         session.close()
     return used
+
+
+def grey_water(tile_coords, til_x, til_y, zoomlevel, size=256):
+    """(size, size) float, 1 on water by the step 3 mesh (CF.all_water),
+    the water going on beyond the tile's border as at it; None when the
+    mesh is not known here (#207)."""
+    tris = CF.all_water.get(tile_coords)
+    if tris is None:
+        return None
+    water = CF.water_raster(tris, til_x, til_y, zoomlevel, size)
+    if water is None:
+        return numpy.zeros((size, size), dtype=numpy.float32)
+    try:
+        (lat, lon) = (int(tile_coords[:3]), int(tile_coords[3:]))
+    except ValueError:
+        return water
+    return CF.beyond_tile(water, lat, lon, til_x, til_y, zoomlevel, 16)
+
+
+def _alt_providers(provider, zoomlevel, til_x, til_y, size):
+    """The imagery_fallback providers that can stand in for provider's
+    pieces at zoomlevel around (til_x, til_y): web mercator, same piece
+    size, the level served, the point in their area."""
+    return [providers_dict[c] for c in imagery_fallback
+            if c in providers_dict and providers_dict[c] is not provider
+            and providers_dict[c].get("grid_type") == "webmercator"
+            and providers_dict[c].get("tile_size", 256) == size
+            and int(providers_dict[c].get("max_zl", zoomlevel)) >= zoomlevel
+            and fallback_covers(providers_dict[c], til_x, til_y, zoomlevel)]
+
+
+def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
+                 land_too=False):
+    """Replace GO2's grey placeholder pieces of big_image (#207,
+    O4_Grey_Pieces) by imagery_fallback pieces real at this very level
+    (_clean_alt_pieces): for each placeholder, the provider that has the
+    most of its pieces (then the least white: Arc has a cloud over half of
+    Anegada's south column), then the next one for the pieces still left,
+    then enlarged pieces for what is left after that;
+    colour matched by ring_field on the pieces around them (water
+    counted), pasted on the placeholder and its blended edge. water:
+    grey_water's raster (None: nothing done); land_too: placeholders on
+    land are looked for too (where no snow falls). Returns {code: number
+    of pieces replaced}."""
+    (x0, y0, x1, y1) = tilbox
+    (nx, ny) = (x1 - x0, y1 - y0)
+    size = provider.get("tile_size", 256)
+    if water is None or nx != 16 or ny != 16 or zoomlevel < 4 \
+            or x0 % 16 or y0 % 16 or big_image.size != (nx * size, ny * size):
+        return {}
+    a = numpy.asarray(big_image.convert("RGB"), dtype=numpy.float32)
+    shares = GREY.piece_shares(a, nx)
+    if not (shares > GREY.CORE_SHARE).any():
+        return {}
+    alts = _alt_providers(provider, zoomlevel, (x0 + x1) / 2, (y0 + y1) / 2,
+                          size)
+    if not alts:
+        return {}
+    used = {}
+    session = texture_session(4)
+    try:
+        # the whole texture four levels lower is one piece: the
+        # placeholder is gone there, sea ice and glaciers are not
+        (ok, ref) = get_wmts_image(zoomlevel - 4, x0 // 16, y0 // 16,
+                                   provider, session, fallback=False,
+                                   max_down_sample=0)
+        if not ok:
+            return {}
+        ref_a = numpy.asarray(ref.convert("RGB"), dtype=numpy.float32)
+        take = GREY.placeholder_pieces(a, water, ref_a, nx, shares, land_too)
+        if not take.any():
+            return {}
+        for comp in GREY.components(take):
+            # piece by piece: one provider may lack a few of a large
+            # placeholder's pieces (Okinawa, Majuro); the next one may
+            # have them
+            left = set(comp)
+            # enlarged pieces only for what no provider has real: Arc's
+            # hazy reef at Anegada is enlarged, and still far better than
+            # the grain (GO2's own z15 there is pale and flat)
+            for enlarged_too in (False, True):
+                tried = set()
+                while left:
+                    cands = []
+                    for (k, alt) in enumerate(alts):
+                        if k in tried:
+                            continue
+                        if UI.red_flag:
+                            return used
+                        got = _clean_alt_pieces(sorted(left), alt, x0, y0,
+                                                zoomlevel, session,
+                                                enlarged_too)
+                        if not got:
+                            continue
+                        white = float(numpy.mean([snow_share(im)
+                                                  for im in got.values()]))
+                        cands.append((len(got), white, k, alt, got))
+                    if not cands:
+                        break
+                    # the most pieces; then the least white, near ties
+                    # in imagery_fallback order (#202)
+                    most = max(c[0] for c in cands)
+                    cands = [c for c in cands if c[0] == most]
+                    least = min(c[1] for c in cands)
+                    (_, _, k, alt, got) = min(
+                        (c for c in cands if c[1] <= least + SNOW_TIE),
+                        key=lambda c: c[2])
+                    _paste_grey(big_image, sorted(got), got,
+                                _alt_fetch(alt, x0, y0, zoomlevel, session),
+                                size)
+                    used[alt["code"]] = used.get(alt["code"], 0) + len(got)
+                    left -= set(got)
+                    tried.add(k)
+    finally:
+        session.close()
+    return used
+
+
+def _clean_alt_pieces(keys, alt, x0, y0, zoomlevel, session,
+                      enlarged_too=False):
+    """{(row, col): RGB image} of alt's pieces at keys that can stand in
+    for a placeholder: answered, not blank, without placeholder grain of
+    their own (#207) and, unless enlarged_too, not enlarged (#171; calm
+    open sea has little detail and is taken)."""
+    got = {}
+    for (r, c) in keys:
+        (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt, session,
+                                  fallback=False, max_down_sample=0)
+        if not ok or blank_share(im) > 0.5:
+            continue
+        im = im.convert("RGB")
+        if not enlarged_too and is_enlarged(im):
+            continue
+        grain = GREY.piece_shares(numpy.asarray(im, dtype=numpy.float32), 1)
+        if grain[0, 0] > GREY.ALT_GRAIN_MAX:
+            continue
+        got[(r, c)] = im
+    return got
+
+
+def _alt_fetch(alt, x0, y0, zoomlevel, session):
+    """fetch(row, col) for _paste_grey: alt's piece, None if it has none."""
+    def fetch(r, c):
+        (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt, session,
+                                  fallback=False, max_down_sample=0)
+        return im if ok and blank_share(im) <= 0.5 else None
+    return fetch
+
+
+def _paste_grey(big_image, comp, got, fetch, size):
+    """Paste the pieces got ({(row, col): image}, the placeholder pieces
+    comp) into big_image (#207): the region of comp's pieces and one more
+    around, the ring's pieces from fetch(row, col) (an image or None) too,
+    colour matched on them by ring_field (water counted) and blended in
+    by GREY.paste_mask."""
+    (n_y, n_x) = (big_image.size[1] // size, big_image.size[0] // size)
+    rs = [r for (r, _) in comp]
+    cs = [c for (_, c) in comp]
+    (r0, r1) = (max(min(rs) - 1, 0), min(max(rs) + 2, n_y))
+    (c0, c1) = (max(min(cs) - 1, 0), min(max(cs) + 2, n_x))
+    box = (c0 * size, r0 * size, c1 * size, r1 * size)
+    own = numpy.asarray(big_image.convert("RGB").crop(box),
+                        dtype=numpy.float32)
+    alt_a = own.copy()
+    in_block = numpy.zeros((r1 - r0, c1 - c0), dtype=bool)
+    have = numpy.zeros_like(in_block)
+    for r in range(r0, r1):
+        for c in range(c0, c1):
+            im = got.get((r, c))
+            if im is None:
+                im = fetch(r, c)
+                if im is None:
+                    continue
+            else:
+                in_block[r - r0, c - c0] = True
+            have[r - r0, c - c0] = True
+            alt_a[(r - r0) * size:(r - r0 + 1) * size,
+                  (c - c0) * size:(c - c0 + 1) * size] = numpy.asarray(
+                      im.convert("RGB"), dtype=numpy.float32)
+    matched = ring_field(own, alt_a, in_block, have, keep_water=True)
+    if matched is None:
+        # no clean photo around (the whole sea is grain): the fallback's
+        # own colours, a real photo still
+        matched = alt_a
+    mask = GREY.paste_mask(own, in_block, have)[..., None]
+    out = own + mask * (matched - own)
+    big_image.paste(Image.fromarray(out.clip(0, 255).round().astype(
+        numpy.uint8)), (box[0], box[1]))
 
 
 def _max_threads(provider):
@@ -3055,6 +3252,16 @@ def download_jpeg_ortho(
         (success, big_image) = build_texture_from_tilbox(
             tilbox_mod, zoomlevel + zoom_shift, provider, report=report
         )
+        if (grey_placeholders and success and not UI.red_flag
+                and super_resol_factor == 1):
+            # before the snow and sharpness choices: the grain reads as
+            # snow and as detail
+            used = _grey_pieces(big_image, tilbox_mod, zoomlevel, provider,
+                                grey_water(tile_coords, til_x_left,
+                                           til_y_top, zoomlevel),
+                                land_too=not snow_possible(tile_coords))
+            if used:
+                grey_pieces.setdefault(tile_coords, {})[file_name] = used
         if (snow_free_imagery and success and not UI.red_flag
                 and snow_possible(tile_coords)):
             own_snow = snow_share(big_image)
@@ -3069,6 +3276,7 @@ def download_jpeg_ortho(
                 # own provider's pieces lacked no longer matters.
                 (code, big_image) = alt
                 report = ImageryReport()
+                grey_pieces.get(tile_coords, {}).pop(file_name, None)
                 snow_free_imgs.setdefault(
                     tile_coords, {})[file_name] = code
             elif not UI.red_flag:
@@ -3094,6 +3302,7 @@ def download_jpeg_ortho(
             if alt:
                 (code, big_image) = alt
                 report = ImageryReport()
+                grey_pieces.get(tile_coords, {}).pop(file_name, None)
                 sharper_imgs.setdefault(tile_coords, {})[file_name] = code
     # if not we are in the world of epsg:3857 bboxes
     else:

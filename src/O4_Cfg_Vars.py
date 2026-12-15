@@ -172,6 +172,12 @@ cfg_app_vars = {
         "default": False,
         "hint": "With XP12 water X-Plane shows the photo over shallow sea (more of it with sea_depth_fade), and with it GO2's captures of different days: straight edges and blocks of another colour, a hazy block pale as milk at worst. Straight seams (250 m or longer, along the texture's axes) in the sea are found as lake_seams finds them on lakes, and the colour step across each is cancelled: a block between seams takes its surroundings' colour, shifted smoothly where its haze is uneven; the photo's own detail stays. No download; about 5 s per texture with sea. Applied in step 3.",
     },
+    "grey_placeholders": {
+        "module": "IMG",
+        "type": bool,
+        "default": False,
+        "hint": "GO2 answers some pieces over water with a grey-white grain instead of a photo (no error, so imagery_fallback never sees them); with XP12 water they show as white rectangles on reefs and flats, or dark holes with sea_depth_fade. Such pieces on water by the mesh, and still grey there four levels lower (sea ice, glaciers) excepted, are taken from the first imagery_fallback provider with a clean piece at the same level, colour matched on the pieces around them. One small download per texture with grain, more where it is found. Applied in step 3, to textures downloaded then.",
+    },
     "sea_depth_fade": {
         "module": "DEPTH",
         "type": bool,
@@ -514,6 +520,7 @@ list_app_vars = [
     "lake_fade",
     "lake_seams",
     "sea_seams",
+    "grey_placeholders",
     "sea_depth_fade",
     "sea_bathymetry",
     "remove_watermarks",
