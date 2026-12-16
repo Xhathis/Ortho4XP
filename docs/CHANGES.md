@@ -46,6 +46,7 @@ Settings marked *opt-in* are off by default.
 - Overpass: one request per layer, other servers on failure, a dead
   server skipped for all workers, 429 waits without counting as a failure,
   answers naming missing nodes refused (#26, #80, #83, #99, #200, #201).
+  `overpass_servers.txt` lists DE, then VK (maps.mail.ru) (#209).
 - Water: intermittent and seasonal water is land; an old-style
   multipolygon no longer floods its islands; `min_area` in km2 at every
   latitude (#145, #149, #151).
@@ -88,7 +89,9 @@ Settings marked *opt-in* are off by default.
 - *Opt-in* texture choices (#178-#205): `snow_free_imagery` (less snow,
   one provider per snowy region, covers follow the texture they lie in),
   `sharpest_imagery`, `colour_field`, `lake_fade`, `lake_seams`,
-  `sea_seams`, `remove_watermarks`.
+  `sea_seams`, `remove_watermarks`. A winter capture whose snow lies in
+  shade (blue) joins its snowy neighbours' provider even where that
+  provider's bright roofs look like snow (#208).
 - `grey_placeholders` (*opt-in*): GO2's grey-white grain pieces over
   water (and on land where no snow falls), which it serves instead of a
   photo without an error, are taken from the `imagery_fallback`
@@ -117,11 +120,15 @@ Settings marked *opt-in* are off by default.
 - `keep_dsf_backup` keeps the previous DSF as `.dsf.bak` (#125);
   `tile_check` checks each new DSF (#157).
 - The GUI loads and saves the configuration of the tile it shows (#160).
+- macOS before Python 3.13: the Earth window opens again (#210).
 
 ## Tools and tests
 
 - `tools/`: `batch_run.py`, `tile_lint.py`, `unused_textures.py` and
   `run_chunks.ps1` for large builds (see the README).
+  `refetch_textures.py` (`run_chunks.ps1 -RefetchBefore`) makes built
+  tiles fetch their textures again, so that imagery settings switched on
+  later reach them.
 - About 1,300 pytest unit tests; they run in an empty temporary folder
   and never touch your tiles, caches or config.
 - `install_windows.bat` sets up Python 3.13 with the bundled wheels.
