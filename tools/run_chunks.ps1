@@ -1,6 +1,11 @@
 # tools\run_chunks.ps1 -Lists <list1>,<list2>,... [-Provider GO2] [-Zl 16] [-Python <exe>]
+#                      [-RefetchBefore YYYY-MM-DD[THH:MM]]
 #
 # A large rebuild in chunks, one tile list after another. Per chunk:
+#   0. with -RefetchBefore: tools\refetch_textures.py <list> --before D
+#      --apply: every texture made before D goes (DDS and cached JPG), so
+#      step 3 fetches and converts them all with the current imagery
+#      settings; a chunk started again keeps what it fetched already
 #   1. tools\batch_run.py <list>      steps 1-3 and the overlays
 #   2. tools\tile_lint.py on its tiles (fan hubs, density, UVs, pools, ...)
 #   3. tools\unused_textures.py       dry run: what the new DSFs no longer use
@@ -14,7 +19,8 @@ param(
     [Parameter(Mandatory = $true)][string[]]$Lists,
     [string]$Provider = 'GO2',
     [int]$Zl = 16,
-    [string]$Python = ''
+    [string]$Python = '',
+    [string]$RefetchBefore = ''
 )
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $Python) {
@@ -44,6 +50,11 @@ foreach ($list in $Lists) {
     $b = Busy
     if ($b) { Say "another run is active (PIDs $($b.ProcessId -join ',')): $list NOT started"; exit 1 }
     Say "chunk $list : start"
+    if ($RefetchBefore) {
+        $rc = Run @('-u', "`"$PSScriptRoot\refetch_textures.py`"", "`"$list`"", '--before', $RefetchBefore, '--apply') "$base.refetch.log"
+        if ($rc -ne 0) { Say "  refetch failed (exit $rc), see $base.refetch.log: STOP"; exit 1 }
+        Say "  refetch: $(Get-Content "$base.refetch.log" -Tail 1)"
+    }
     $null = Run @('-u', "`"$PSScriptRoot\batch_run.py`"", "`"$list`"", '--provider', $Provider, '--zl', $Zl) "$base.batch.log"
     $ended = Select-String -Path "$base.batch.log" -Pattern 'build_tile_list returned' -Quiet
     $res = Select-String -Path "$base.batch.log" -Pattern 'Tiles built: (\d+), failed: (\d+)' | Select-Object -Last 1
