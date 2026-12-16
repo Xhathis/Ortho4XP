@@ -63,3 +63,46 @@ def test_unused_textures_usage_and_unreadable_dsf(tmp_path, capsys):
     assert unused.main([str(tmp_path), str(lst)]) is None
     out = capsys.readouterr().out
     assert "0 unused files" in out and "skipped" in out
+
+
+def test_refetch_plan_takes_old_textures_and_their_jpgs(tmp_path):
+    refetch = _load("refetch_textures")
+    tex = tmp_path / "Tiles" / "zOrtho4XP_+55+012" / "textures"
+    tex.mkdir(parents=True)
+    jpgs = tmp_path / "jpg"
+    jpgs.mkdir()
+    old, new = 1_700_000_000, 1_800_000_000
+    for (name, when) in (("100_200_GO216.dds", old), ("100_216_GO216.dds",
+                                                      new),
+                         ("400_800_BI18.dds", old), ("water.dds", old)):
+        p = tex / name
+        p.write_bytes(b"x" * 10)
+        os.utime(p, (when, when))
+    for (name, when) in (("100_200_GO216.jpg", old),
+                         ("400_800_BI18.jpg", new)):
+        p = jpgs / name
+        p.write_bytes(b"y" * 5)
+        os.utime(p, (when, when))
+    asked = []
+
+    def jpg_dir_of(lat, lon, zl, code):
+        asked.append((lat, lon, zl, code))
+        return str(jpgs)
+
+    todo = refetch.plan(str(tmp_path / "Tiles"), ["+55+012", "+56+012"],
+                        1_750_000_000, jpg_dir_of)
+    names = sorted((os.path.basename(p), j) for (p, j, _) in todo)
+    # the new DDS, a JPG fetched again since and a non-texture DDS stay
+    assert names == [("100_200_GO216.dds", False),
+                     ("100_200_GO216.jpg", True),
+                     ("400_800_BI18.dds", False)]
+    assert sorted(asked) == [(55, 12, 16, "GO2"), (55, 12, 18, "BI")]
+
+
+def test_refetch_needs_a_valid_date():
+    refetch = _load("refetch_textures")
+    assert refetch.parse(["l.txt", "--before", "2026-12-16T12:00"]).cutoff > 0
+    with pytest.raises(SystemExit):
+        refetch.parse(["l.txt"])
+    with pytest.raises(SystemExit):
+        refetch.parse(["l.txt", "--before", "16.12.2026"])
