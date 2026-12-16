@@ -59,7 +59,8 @@ Settings marked *opt-in* are off by default.
 - Viewfinder at its best resolution with fallbacks; a tile in no archive
   is sea; open-sea tiles are skipped after one check (#39-#41, #143).
 - `custom_dem`: ArcticDEM 10 m (#172), and "Best", the best terrain model
-  per tile (Kartverket, USGS 3DEP, ArcticDEM, else Viewfinder) (#186).
+  per tile (Kartverket, USGS 3DEP, ArcticDEM, else Viewfinder) (#186);
+  Kartverket's service is retried over 14 minutes when it is down (#212).
 - Triangle4XP meshes in a metric frame (#169); `mesh_error_tol` splits
   triangles by their measured height error (#170); the bundled
   `Triangle4XP.exe` has a 256 MB stack and reports a capped mesh (#32,
@@ -97,7 +98,9 @@ Settings marked *opt-in* are off by default.
   photo without an error, are taken from the `imagery_fallback`
   providers, colour matched to the water around them; white that GO2
   also shows four levels lower (ice, glaciers, salt pans) is left
-  (#207).
+  (#207). The same for its smooth, washed-out grey-blue sea pieces, far
+  paler than its image four levels lower, when a fallback has real detail
+  much closer to that colour (#211).
 
 ## X-Plane 12 water
 
