@@ -173,6 +173,11 @@ SNOW_GAIN = 0.08
 # for it also hit 16 of 177 summer textures: blue-cast forest, water).
 # The least-white rule is for clouds, which differ by far more.
 SNOW_TIE = 0.05
+# A winter blue texture (#204) joining a region counts only the snow its
+# alternative has on ground that is dark in its own image (min RGB below
+# ADDED_DARK): Arc's bright roofs and quarries at ZL18 are bright in both,
+# and at Innsbruck (91952_139360) made 7% snow against GO2's 0.5%.
+ADDED_DARK = 140
 # Textures taken whole from another provider for less snow:
 # {tile coords: {file name: provider code}} (#178).
 snow_free_imgs = {}
@@ -2085,6 +2090,30 @@ def snow_regions(textures, swapped, order=None, joiners=frozenset()):
     return jobs
 
 
+def _snow_mask(image):
+    """(snow-like pixels, min RGB) of image at 512 px, as snow_share's."""
+    small = image.convert("RGB")
+    if max(small.size) > 512:
+        small = small.resize((512, 512), Image.Resampling.BOX)
+    a = numpy.asarray(small, dtype=numpy.float32)
+    (mx, mn) = (a.max(axis=2), a.min(axis=2))
+    return ((mn > 170) & ((mx - mn) / numpy.maximum(mx, 1) < 0.15), mn)
+
+
+def added_snow(own_image, image):
+    """Share of image's snow-like pixels on ground that is dark in
+    own_image (min RGB below ADDED_DARK): snow image adds, not the
+    bright roofs and rock both show."""
+    (snow, _) = _snow_mask(image)
+    (_, own_min) = _snow_mask(own_image.resize(image.size)
+                              if own_image.size != image.size
+                              else own_image)
+    if snow.shape != own_min.shape:
+        own_min = numpy.asarray(Image.fromarray(own_min).resize(
+            (snow.shape[1], snow.shape[0])), dtype=numpy.float32)
+    return float((snow & (own_min < ADDED_DARK)).mean())
+
+
 def _join_snow_region(tile_coords, name, rec, code):
     """Fetch texture name from provider code and write it over its JPG if
     it has real detail at the asked level and no more snow than the JPG
@@ -2093,7 +2122,17 @@ def _join_snow_region(tile_coords, name, rec, code):
     if image is None:
         return 0
     if snow_share(image) > rec["now"] + SNOW_TIE:
-        return 0
+        # a winter blue texture's JPG has almost no snow of its own: only
+        # the snow the alternative adds counts there (ADDED_DARK)
+        own = None
+        if rec.get("blue"):
+            try:
+                with Image.open(os.path.join(rec["dir"], name)) as im:
+                    own = im.convert("RGB")
+            except (OSError, ValueError):
+                own = None
+        if own is None or added_snow(own, image) > rec["now"] + SNOW_TIE:
+            return 0
     # a winter blue texture (#204) gains nothing from another winter
     if rec.get("blue") and winter_blue(image):
         return 0

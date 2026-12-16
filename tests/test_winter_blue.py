@@ -84,3 +84,44 @@ def test_blue_join_refuses_a_blue_alternative(monkeypatch, tmp_path):
     assert IMG._join_snow_region("+47+011", "n.jpg", rec, "A") == 0
     _fake_provider(monkeypatch, picture((90, 120, 60)))
     assert IMG._join_snow_region("+47+011", "n.jpg", rec, "A") == 1
+
+
+def roofs(base, roof=(235, 235, 232), share=0.12, seed=5):
+    """picture(base) with bright square roofs over share of it."""
+    a = numpy.asarray(picture(base, seed=seed)).copy()
+    rng = numpy.random.default_rng(seed)
+    n = int(share * 1024 * 1024 / (24 * 24))
+    for (y, x) in rng.integers(0, 1000, (n, 2)):
+        a[y:y + 24, x:x + 24] = roof
+    return Image.fromarray(a), a
+
+
+def test_added_snow_leaves_out_what_both_show_bright():
+    (own, a) = roofs(SHADE_BLUE)
+    alt = numpy.asarray(picture((90, 120, 60), seed=6)).copy()
+    roof = (a == (235, 235, 232)).all(axis=2)
+    alt[roof] = a[roof]
+    alt = Image.fromarray(alt)
+    assert IMG.snow_share(alt) > 0.08
+    assert IMG.added_snow(own, alt) < 0.01
+    # snow on what was dark ground counts
+    snowy = numpy.asarray(alt).copy()
+    snowy[:512] = (240, 240, 240)
+    assert IMG.added_snow(own, Image.fromarray(snowy)) > 0.4
+
+
+def test_blue_join_takes_an_alternative_with_bright_roofs(monkeypatch,
+                                                          tmp_path):
+    (own, a) = roofs(SHADE_BLUE)
+    own.save(tmp_path / "n.jpg")
+    rec = {"dir": str(tmp_path), "attrs": tex(100, 200), "now": 0.01,
+           "blue": True}
+    alt = numpy.asarray(picture((90, 120, 60), seed=6)).copy()
+    roof = (a == (235, 235, 232)).all(axis=2)
+    alt[roof] = a[roof]
+    _fake_provider(monkeypatch, Image.fromarray(alt))
+    assert IMG._join_snow_region("+47+011", "n.jpg", rec, "A") == 1
+    # a snowy texture (not blue) keeps the whole-share test
+    own.save(tmp_path / "n.jpg")
+    rec2 = dict(rec, blue=False)
+    assert IMG._join_snow_region("+47+011", "n.jpg", rec2, "A") == 0
