@@ -15,5 +15,10 @@
 # for a one-node query and its data was of 2026-05-31 (5.5 months old):
 # not used. maps.mail.ru gave HTTP 504, osm.jp no connection,
 # openstreetmap.ru did not answer (11-11); osm.ch only has Switzerland.
+# Added 2026-12-16: VK (maps.mail.ru) answered a coastline + airport
+# query of -08+072 (1 MB) in 11 s with data of the same day, while DE
+# gave HTTP 502 and kumi/private.coffee had no database ("open64: No
+# such file"). It is asked only after DE (#209).
 
 DE = https://overpass-api.de/api/interpreter
+VK = https://maps.mail.ru/osm/tools/overpass/api/interpreter
