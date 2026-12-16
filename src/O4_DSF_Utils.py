@@ -1075,7 +1075,8 @@ def build_dsf(tile, download_queue):
                             ),
                         )
                     else:  # dtx5 dds with mask included
-                        # TODO (improve fetch values)
+                        # fetch from the measured depth with
+                        # sea_bathymetry (#206), else 1 as before
                         ratio_bathy = BATHY.set_depth_ratio(n, node_is_coast,
                                                             node_bathy, tile)
                         ratio_fetch = fetch_ratio(n)
@@ -1117,7 +1118,7 @@ def build_dsf(tile, download_queue):
                     # derived masks)
                     ratio_bathy = BATHY.set_depth_ratio(n, node_is_coast,
                                                         node_bathy, tile)
-                    # TODO improve bathy and fetch ratio variety
+                    # fetch follows the depth with sea_bathymetry (#206)
                     ratio_fetch = fetch_ratio(n)
                     (idx_dsfpool, pos_in_pool) = pools.add(
                         idx_node_to_idx_pool[n] + 2 * pool_nbr,
