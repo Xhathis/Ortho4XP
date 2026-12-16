@@ -82,7 +82,11 @@ NHM_WCS = (
 # ~4 s.
 NHM_SPLIT = 8
 NHM_PX = 1350
-NHM_TRIES = 5
+# The service is down for minutes at times: on 2026-12-16 it answered 504
+# from 08:12 to at least 08:17, and the 2.5 min of waits of 5 tries cost two
+# tiles of the rebuild (+61+006, +66+015). 8 tries wait 14 min in all.
+NHM_TRIES = 8
+NHM_WAIT = 30  # s, times the try's number
 USGS_13 = ("https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/"
            "TIFF/current/{t}/USGS_13_{t}.tif")
 MRDEM_DTM = ("https://canelevation-dem.s3.ca-central-1.amazonaws.com/"
@@ -158,7 +162,7 @@ def _read_mrdem(lat, lon, bounds, nx, ny, view, session):
 
 def _nhm_chunk(b, px, session):
     """One WCS answer as a GeoTIFF's bytes (retried: the service answers
-    504 at times)."""
+    504 at times, for minutes)."""
     url = NHM_WCS.format(*b, px, px)
     last = None
     for attempt in range(NHM_TRIES):
@@ -169,7 +173,8 @@ def _nhm_chunk(b, px, session):
             last = "HTTP {} {}".format(r.status_code, r.content[:60])
         except requests.RequestException as e:
             last = e
-        time.sleep(10 * (attempt + 1))
+        if attempt + 1 < NHM_TRIES:
+            time.sleep(NHM_WAIT * (attempt + 1))
     raise RuntimeError("Kartverket WCS: {}".format(last))
 
 

@@ -290,3 +290,42 @@ def test_arcticdem_failure_is_a_failure(world, monkeypatch):
     # where ArcticDEM really has no data, Viewfinder is the answer
     monkeypatch.setattr(ARCTIC, "ensure", lambda *a, **k: ARCTIC.NO_COVERAGE)
     assert BEST.ensure(LAT, LON, world) == BEST.NO_COVERAGE
+
+
+class _Answers:
+    """A session whose get answers 504 fails times, then a GeoTIFF."""
+
+    def __init__(self, fails):
+        self.fails = fails
+        self.calls = 0
+
+    def get(self, url, timeout=None):
+        self.calls += 1
+
+        class R:
+            pass
+        r = R()
+        if self.calls <= self.fails:
+            (r.status_code, r.content) = (504, b"<!doctype html>")
+        else:
+            (r.status_code, r.content) = (200, b"II*\x00rest")
+        return r
+
+
+def test_nhm_chunk_waits_out_an_outage_of_minutes(monkeypatch):
+    # Kartverket answered 504 for over 5 minutes (2026-12-16): 5 tries
+    # with 2.5 min of waits lost two tiles
+    waits = []
+    monkeypatch.setattr(BEST.time, "sleep", waits.append)
+    s = _Answers(fails=7)
+    assert BEST._nhm_chunk((6, 61, 6.125, 61.125), 8, s) == b"II*\x00rest"
+    assert s.calls == 8 and sum(waits) >= 10 * 60
+
+
+def test_nhm_chunk_gives_up_without_a_last_wait(monkeypatch):
+    waits = []
+    monkeypatch.setattr(BEST.time, "sleep", waits.append)
+    s = _Answers(fails=100)
+    with pytest.raises(RuntimeError, match="HTTP 504"):
+        BEST._nhm_chunk((6, 61, 6.125, 61.125), 8, s)
+    assert s.calls == BEST.NHM_TRIES and len(waits) == BEST.NHM_TRIES - 1
