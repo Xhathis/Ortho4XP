@@ -26,6 +26,15 @@ The grain is told from snow and glint by how its detail falls off when
 halved (SCALE_MAX): f2/f1 0.73-0.82 on the placeholder, 0.68 and up on
 real snow, about 1.0 on glint (2026-12-15, lab199).
 
+GO2 also answers some sea pieces with a washed-out grey-blue picture
+(#211; Anegada's south reef flats at z16, flown 2026-12-16; channels of the
+Virgin Islands): too smooth for the grain test, but far paler and greyer
+than GO2's own image four levels lower at the same place, where Arc and BI
+show the reef. sea_depth_fade then turned it into a navy rectangle against
+the turquoise flats beside it. Such a piece on water is taken only from a
+fallback piece much closer in colour to that lower image; clouds over the
+sea meet the same test and go the same way when a fallback is clear there.
+
 Pure numpy and PIL, no I/O: O4_Imagery_Utils fetches the pieces.
 """
 
@@ -57,6 +66,18 @@ FEATHER_PX = 6  # the pasted fallback fades into the own photo over this
 # smooth blown-out white. Grainy blocks of any colour and grey-white
 # blocks this close to the placeholder go with it.
 HALO_PX = 128
+# #211: a washed piece is this much brighter than GO2's image four levels
+# lower and this much less saturated (Anegada's block: +60 to +80 luma,
+# saturation 0.14 against 0.75; the reef flats beside it within 15 and
+# 0.05), on water by the mesh
+WASH_LUMA = 40.0
+WASH_SAT = 0.15
+# only pale pieces are worth fetching the lower image for
+PALE_SAT = 0.3
+PALE_LUMA = 110.0
+# a fallback piece stands in for a washed one only this much closer in
+# colour to the lower image
+WASH_CLOSER = 0.5
 
 
 def _grey(a):
@@ -212,14 +233,65 @@ def placeholder_pieces(a, water, ref, pieces=16, shares=None,
     return take
 
 
-def paste_mask(own, in_block, have):
+def _sat(v):
+    (mx, mn) = (v.max(axis=-1), v.min(axis=-1))
+    return (mx - mn) / numpy.maximum(mx, 1)
+
+
+def cell_means(a, cells):
+    """(cells, cells, 3) mean colour of a (float RGB, sides a multiple of
+    cells)."""
+    k = a.shape[0] // cells
+    return a.reshape(cells, k, cells, k, 3).mean(axis=(1, 3))
+
+
+def washed_cells(a, ref, cells):
+    """bool (cells, cells): the cells of a far paler and greyer than the
+    same cells of ref (float RGB of the same area, any size a multiple of
+    cells)."""
+    (pa, pr) = (cell_means(a, cells), cell_means(ref, cells))
+    return ((pa @ LUMA - pr @ LUMA > WASH_LUMA)
+            & (_sat(pr) - _sat(pa) > WASH_SAT))
+
+
+def pale_pieces(a, water, pieces=16):
+    """bool (pieces, pieces): the pieces on water pale enough to be washed
+    out; nothing without the mesh."""
+    if water is None:
+        return numpy.zeros((pieces, pieces), dtype=bool)
+    pa = cell_means(a, pieces)
+    return ((per_piece(water.astype(numpy.float32), pieces) >= CORE_WATER)
+            & (_sat(pa) < PALE_SAT) & (pa @ LUMA > PALE_LUMA))
+
+
+def washed_pieces(a, water, ref, pieces=16):
+    """bool (pieces, pieces): the pieces of a (float RGB texture) on water
+    that are washed out against ref (its area four levels lower; None: not
+    had, nothing taken) (#211)."""
+    if ref is None:
+        return numpy.zeros((pieces, pieces), dtype=bool)
+    return pale_pieces(a, water, pieces) & washed_cells(a, ref, pieces)
+
+
+def closer_to(im, ref_rgb, own_rgb):
+    """im's (float RGB) mean colour is WASH_CLOSER closer to ref_rgb than
+    own_rgb is."""
+    m = im.reshape(-1, 3).mean(axis=0)
+    return bool(numpy.linalg.norm(m - ref_rgb)
+                <= WASH_CLOSER * numpy.linalg.norm(own_rgb - ref_rgb))
+
+
+def paste_mask(own, in_block, have, washed=None):
     """float (H, W) in 0..1 over a region of whole pieces (own: its float
     RGB; in_block, have: bool per piece, a placeholder piece; the fallback
     has that piece): 1 on the placeholder pieces, on the grey grain the
     placeholder leaves in the pieces beside them (its border is not always
     on the piece grid) and on its blended edge (HALO_PX), one block wider
     and then feathered by FEATHER_PX, 0 where the fallback has no
-    piece."""
+    piece. washed: bool per BLOCK of the region, the washed-out picture
+    (#211), which goes beside the pieces as the grain does: its border is
+    on a finer grid than the pieces' (Anegada: 0.2 piece into the next
+    one, a pale rim left)."""
     (h, w) = in_block.shape
     (H, W) = own.shape[:2]
     (sy, sx) = (H // h, W // w)
@@ -234,6 +306,8 @@ def paste_mask(own, in_block, have):
     for (r, c) in zip(*numpy.where(in_block)):
         beside[max(r - 1, 0):r + 2, max(c - 1, 0):c + 2] = True
     beside = up(beside & have, sy // BLOCK, sx // BLOCK)
+    if washed is not None:
+        grain = grain | washed
     base = near | (grain & beside)
     halo = (grainy_blocks(own) | grey_blocks(own)) & \
         _grow(base, HALO_PX // BLOCK)
