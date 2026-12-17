@@ -2830,7 +2830,9 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
     grey_water's raster (None: nothing done); land_too: placeholders on
     land are looked for too (where no snow falls). Then the same for the
     washed-out pieces on water (#211, GREY.washed_pieces), each from a
-    fallback piece much closer in colour to the image four levels lower.
+    fallback piece much closer in colour to the image four levels lower,
+    and with land_too the pieces with white blocks (#214,
+    GREY.white_pieces), on water or land, the same way.
     Returns {code: number of pieces replaced}."""
     (x0, y0, x1, y1) = tilbox
     (nx, ny) = (x1 - x0, y1 - y0)
@@ -2842,8 +2844,10 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
     shares = GREY.piece_shares(a, nx)
     # pale pieces on water may be washed out (#211): the image four levels
     # lower tells
+    # white blocks (#214) only where no snow falls
     if not ((shares > GREY.CORE_SHARE).any()
-            or GREY.pale_pieces(a, water, nx).any()):
+            or GREY.pale_pieces(a, water, nx).any()
+            or (land_too and GREY.maybe_white(a, nx))):
         return {}
     alts = _alt_providers(provider, zoomlevel, (x0 + x1) / 2, (y0 + y1) / 2,
                           size)
@@ -2864,7 +2868,9 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
         ref_a = numpy.asarray(ref.convert("RGB"), dtype=numpy.float32)
         take = GREY.placeholder_pieces(a, water, ref_a, nx, shares, land_too)
         washed = GREY.washed_pieces(a, water, ref_a, nx) & ~take
-        if not (take.any() or washed.any()):
+        white = (GREY.white_pieces(a, ref_a, nx) & ~take & ~washed
+                 if land_too else numpy.zeros_like(take))
+        if not (take.any() or washed.any() or white.any()):
             return {}
         # the washed-out picture by cells of the reference's pixels, per
         # paste block: its border is not on the piece grid
@@ -2873,10 +2879,18 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
             (GREY.per_piece(water.astype(numpy.float32), cells) >= 0.5)
         k = (nx * size // GREY.BLOCK) // cells
         wash_blocks = numpy.repeat(numpy.repeat(wash_cells, k, 0), k, 1)
+        w = GREY.white_cells(a, ref_a) if white.any() else None
+        if w is not None:
+            # the white blocks' border is on the cells' grid, finer than
+            # the pieces' (#214)
+            kw = (nx * size // GREY.BLOCK) // w.shape[0]
+            wash_blocks = wash_blocks | numpy.repeat(
+                numpy.repeat(w, kw, 0), kw, 1)
         near = (GREY.cell_means(ref_a, nx), GREY.cell_means(a, nx))
-        jobs = [(comp, None) for comp in GREY.components(take)] + \
-            [(comp, near) for comp in GREY.components(washed)]
-        for (comp, closer) in jobs:
+        jobs = [(comp, None, None) for comp in GREY.components(take)] + \
+            [(comp, near, None) for comp in GREY.components(washed)] + \
+            [(comp, None, w) for comp in GREY.components(white)]
+        for (comp, closer, white_at) in jobs:
             # piece by piece: one provider may lack a few of a large
             # placeholder's pieces (Okinawa, Majuro); the next one may
             # have them
@@ -2887,7 +2901,8 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
             # a washed-out piece only for real detail: Arc@'s enlarged
             # calm sea made blotches with stepped edges of the open sea
             # and of a real hazy capture (+18-065, 2026-12-16)
-            for enlarged_too in (False,) if closer else (False, True):
+            picky = closer is not None or white_at is not None
+            for enlarged_too in (False,) if picky else (False, True):
                 tried = set()
                 while left:
                     cands = []
@@ -2898,7 +2913,8 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
                             return used
                         got = _clean_alt_pieces(sorted(left), alt, x0, y0,
                                                 zoomlevel, session,
-                                                enlarged_too, closer)
+                                                enlarged_too, closer,
+                                                white_at)
                         if not got:
                             continue
                         white = float(numpy.mean([snow_share(im)
@@ -2926,14 +2942,16 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
 
 
 def _clean_alt_pieces(keys, alt, x0, y0, zoomlevel, session,
-                      enlarged_too=False, closer=None):
+                      enlarged_too=False, closer=None, white=None):
     """{(row, col): RGB image} of alt's pieces at keys that can stand in
     for a placeholder: answered, not blank, without placeholder grain of
     their own (#207) and, unless enlarged_too, not enlarged (#171; calm
     open sea has little detail and is taken). closer: (reference, own)
     mean colours per piece; a piece must then be GREY.closer_to the
     reference (#211: a washed-out piece is not replaced by another) and
-    have real detail (has_detail)."""
+    have real detail (has_detail). white: bool white_cells of the whole
+    texture (#214); a piece must then have real detail and be no
+    grey-white on its white cells (GREY.white_gone)."""
     got = {}
     for (r, c) in keys:
         (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt, session,
@@ -2950,6 +2968,11 @@ def _clean_alt_pieces(keys, alt, x0, y0, zoomlevel, session,
                 has_detail(im)
                 and GREY.closer_to(im_a, closer[0][r, c], closer[1][r, c])):
             continue
+        if white is not None:
+            k = white.shape[0] // 16
+            if not (has_detail(im) and GREY.white_gone(
+                    im_a, white[r * k:(r + 1) * k, c * k:(c + 1) * k])):
+                continue
         got[(r, c)] = im
     return got
 
