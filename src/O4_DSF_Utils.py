@@ -150,14 +150,16 @@ def block_zone_index(zone_mask, col_left, col_right, row_top, row_bottom,
     return int(zone_mask[r0 : r1 + 1, c0 : c1 + 1].max())
 
 
-def zone_list_to_ortho_dico(tile):
+def zone_list_to_ortho_dico(tile, airport_cover=True):
     # tile.zone_list is a list of 3-uples of the form
     # ([(lat0,lat0), ... ,(latN,lonN)], zoomlevel, provider_code)
     # where higher lines have priority over lower ones.
+    # airport_cover False: the zones only, without the airport covers'
+    # higher zoom level (the sea triangles' textures, #213).
     masks_im = Image.new("L", (4096, 4096), "black")
     masks_draw = ImageDraw.Draw(masks_im)
     airport_array = numpy.zeros((4096, 4096), dtype=numpy.bool_)
-    if tile.cover_airports_with_highres in ("True", "ICAO"):
+    if airport_cover and tile.cover_airports_with_highres in ("True", "ICAO"):
         UI.vprint(1, "-> Checking airport locations for upgraded zoomlevel.")
         try:
             with open(FNAMES.apt_file(tile), "rb") as f:
@@ -707,10 +709,25 @@ def set_aside_old_dsf(dsf_file_name):
                    backup, f"({e}).")
 
 
+def sea_ortho_dico(tile, dico_customzl):
+    """The texture of each block for the sea triangles (#213): the zones'
+    own, without the airport covers. A cover is a square of whole
+    cover_zl textures, often another capture than the zoom level around
+    it; over clear shallow water (sea_bathymetry) its straight edges
+    showed across the reef and the bay (+18-065, Anegada). Its sea then
+    takes the texture around it, and the cover ends at the shore.
+    cover_sea keeps the old behaviour; "Existing" covers stay as found."""
+    if (getattr(tile, "cover_sea", False)
+            or tile.cover_airports_with_highres not in ("True", "ICAO")):
+        return dico_customzl
+    return zone_list_to_ortho_dico(tile, airport_cover=False)
+
+
 def build_dsf(tile, download_queue):
 
     
     dico_customzl = zone_list_to_ortho_dico(tile)
+    dico_sea_zl = sea_ortho_dico(tile, dico_customzl)
 
     # 1 Read mesh file
     UI.vprint(1, "-> Reading mesh file")
@@ -927,7 +944,7 @@ def build_dsf(tile, download_queue):
             + node_coords[5 * n2 + 1]
             + node_coords[5 * n3 + 1]
         ) / 3
-        texture_attributes = dico_customzl[
+        texture_attributes = dico_sea_zl[
             GEO.wgs84_to_orthogrid(bary_lat, bary_lon, tile.mesh_zl)
         ]
         # The entries for the terrain and texture main dictionnaries

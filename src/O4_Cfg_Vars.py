@@ -419,6 +419,11 @@ cfg_tile_vars = {
         "default": 18,
         "hint": "The zoomlevel with which to cover the airports zone when high_zl_airports is set. Note that if the cover_zl is lower than the zoomlevel which would otherwise be applied on a specific zone, the latter is used.",
     },
+    "cover_sea": {
+        "type": bool,
+        "default": False,
+        "hint": "When set, the sea inside an airport cover takes the cover's zoomlevel too. Off (default): the cover ends at the shore and its sea keeps the zoomlevel around it, so the cover's square edges, often another capture, do not show in clear shallow water.",
+    },
     "sea_texture_blur": {
         "type": float,
         "default": 0.0,
@@ -580,6 +585,7 @@ list_dsf_vars = [
     "cover_airports_with_highres",
     "cover_extent",
     "cover_zl",
+    "cover_sea",
     "water_tech",
     "ratio_bathy",
     "ratio_water",
