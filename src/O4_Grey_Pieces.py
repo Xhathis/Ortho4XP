@@ -35,19 +35,6 @@ the turquoise flats beside it. Such a piece on water is taken only from a
 fallback piece much closer in colour to that lower image; clouds over the
 sea meet the same test and go the same way when a fallback is clear there.
 
-GO2 also answers parts of some pieces with streaky blown-out white
-(#214; Anegada at z16, in GO2's own image before any rule: a white bar
-across the north reef and a white block in the green salt pond, both
-smaller than a piece, so neither the grain test nor #211's piece means
-see them). GO2's own image four levels lower shows the reef and the pond
-there. The pieces a group of WHITE_MIN cells of 64 px lies in, cells
-grey-white where that lower image is neither grey-white nor as bright,
-are taken from a fallback piece with real detail that is not grey-white
-on those cells (the lower image is another capture: its colour is no
-target here), on water and on land, but only where no snow falls (#191):
-snow, glaciers and sea ice are white over large areas in one capture and
-not in another.
-
 Pure numpy and PIL, no I/O: O4_Imagery_Utils fetches the pieces.
 """
 
@@ -91,17 +78,6 @@ PALE_LUMA = 110.0
 # a fallback piece stands in for a washed one only this much closer in
 # colour to the lower image
 WASH_CLOSER = 0.5
-# #214: white blocks, judged on cells this many across a texture (64 px
-# of a 4096 px texture, 4 x 4 cells a piece); a cell is white with this
-# share of grey-white blocks where the lower image has less than
-# REF_GREY_MAX of them and is WASH_LUMA darker (Anegada: 0.3-0.9 and +38
-# to +61 on the reef strip and in the pond, at most 0.05 and +25 on the
-# reef and the sand beside them); a group of WHITE_MIN such cells takes
-# the pieces it lies in (the reef strip is one cell tall)
-WHITE_CELLS = 64
-WHITE_GREY = 0.3
-REF_GREY_MAX = 0.2
-WHITE_MIN = 4
 
 
 def _grey(a):
@@ -295,52 +271,6 @@ def washed_pieces(a, water, ref, pieces=16):
     if ref is None:
         return numpy.zeros((pieces, pieces), dtype=bool)
     return pale_pieces(a, water, pieces) & washed_cells(a, ref, pieces)
-
-
-def white_cells(a, ref, cells=WHITE_CELLS):
-    """bool (cells, cells): the cells of a (float RGB texture) that are
-    grey-white where ref (its area four levels lower, any size a multiple
-    of cells) is neither grey-white nor as bright (#214)."""
-    own = per_piece(grey_blocks(a).astype(numpy.float32), cells)
-    low = per_piece(_grey(ref).astype(numpy.float32), cells)
-    (pa, pr) = (cell_means(a, cells), cell_means(ref, cells))
-    return ((own > WHITE_GREY) & (low < REF_GREY_MAX)
-            & (pa @ LUMA - pr @ LUMA > WASH_LUMA))
-
-
-def white_pieces(a, ref, pieces=16, cells=WHITE_CELLS):
-    """bool (pieces, pieces): the pieces of a that a group of WHITE_MIN
-    white_cells (4-connected) lies in (ref None: not had, nothing taken)
-    (#214)."""
-    out = numpy.zeros((pieces, pieces), dtype=bool)
-    if ref is None:
-        return out
-    k = cells // pieces
-    for comp in components(white_cells(a, ref, cells)):
-        if len(comp) >= WHITE_MIN:
-            for (r, c) in comp:
-                out[r // k, c // k] = True
-    return out
-
-
-def white_gone(im, cells):
-    """True when im (float RGB of one piece) is not grey-white on the
-    cells (bool, its white_cells, any side dividing its blocks) where the
-    own piece is (#214): the fallback shows something there."""
-    if not cells.any():
-        return False
-    share = per_piece(grey_blocks(im).astype(numpy.float32), cells.shape[0])
-    return bool(share[cells].mean() < REF_GREY_MAX)
-
-
-def maybe_white(a, pieces=16):
-    """True when some piece of a has enough grey-white blocks for
-    white_pieces to find it: only then is the lower image worth
-    fetching."""
-    # a group of WHITE_MIN cells has at least a quarter of them in one piece
-    share = WHITE_MIN / 4 / (WHITE_CELLS // pieces) ** 2 * WHITE_GREY
-    return bool((per_piece(grey_blocks(a).astype(numpy.float32), pieces)
-                 >= share).any())
 
 
 def closer_to(im, ref_rgb, own_rgb):
