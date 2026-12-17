@@ -104,7 +104,8 @@ Settings marked *opt-in* are off by default.
   also shows four levels lower (ice, glaciers, salt pans) is left
   (#207). The same for its smooth, washed-out grey-blue sea pieces, far
   paler than its image four levels lower, when a fallback has real detail
-  much closer to that colour (#211).
+  much closer to that colour (#211). The least white fallback is taken
+  first, so a cloud is not pasted over the grain (#216).
 
 ## X-Plane 12 water
 
@@ -116,7 +117,9 @@ Settings marked *opt-in* are off by default.
 - `sea_bathymetry` (*opt-in*): the DSF's sea floor raster takes the
   measured depth (EMODnet in European and Arctic seas, NOAA ETOPO 2022
   elsewhere) instead of the Global Scenery's 50 m ramp, and the waves are
-  scaled by that depth (#206).
+  scaled by that depth (#206). Both downloads are retried over 7.5
+  minutes; a tile with sea whose survey still cannot be had gets no DSF
+  (an ERROR), not a floor unlike its neighbours' (#215).
 - DSF: 32-bit quadtree positions for deep pools, overflow pools, sea
   nodes of walled-in triangles (#146, #153, #164).
 
@@ -135,7 +138,7 @@ Settings marked *opt-in* are off by default.
   `run_chunks.ps1` for large builds (see the README).
   `refetch_textures.py` (`run_chunks.ps1 -RefetchBefore`) makes built
   tiles fetch their textures again, so that imagery settings switched on
-  later reach them.
+  later reach them (older cached JPGs no texture uses go too, #217).
 - About 1,300 pytest unit tests; they run in an empty temporary folder
   and never touch your tiles, caches or config.
 - `install_windows.bat` sets up Python 3.13 with the bundled wheels.
