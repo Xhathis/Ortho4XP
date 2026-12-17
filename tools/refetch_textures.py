@@ -8,9 +8,11 @@ sea_seams, sea_depth_fade, XP12 water). Step 3 reuses an existing DDS and
 its cached JPG, so a built tile keeps its old textures. For each tile of
 a list this deletes every texture DDS in its textures folder
 (<y>_<x>_<code><zl>.dds) made before --before, and the cached JPG of
-each (also only if older). With a date a stopped run can start again:
-what it already fetched is newer and stays. .ter files, masks and the
-DSF are left to the build.
+each (also only if older). Older texture JPGs in the tile's own JPG
+folders that no DDS uses go too: a new mesh or zone that needs one would
+convert it without the download-time settings. With a date a stopped run
+can start again: what it already fetched is newer and stays. .ter files,
+masks and the DSF are left to the build.
 
 A deleted DDS leaves the tile without that texture in X-Plane until its
 step 3 has run: run it right before the list's batch (run_chunks.ps1
@@ -29,6 +31,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TILE = re.compile(r"\s*([+-]\d\d)([+-]\d\d\d)")
 TEX = re.compile(r"^(\d+)_(\d+)_([A-Za-z0-9@]+?)(\d\d)\.dds$")
+JPG_DIR = re.compile(r"^([A-Za-z0-9@]+)_(\d\d)$")  # <code>_<zl>
 
 
 def read_list(path):
@@ -38,15 +41,19 @@ def read_list(path):
                                       for line in f) if m]
 
 
-def plan(tiles_dir, tiles, cutoff, jpg_dir_of):
+def plan(tiles_dir, tiles, cutoff, jpg_dir_of, tile_jpg_dirs=None):
     """[(path, is_jpg, size)] to delete: each texture DDS of the tiles made
     before cutoff (epoch s) and its JPG (jpg_dir_of(lat, lon, zl, code) ->
-    folder, or None) if that is older too."""
+    folder, or None) if that is older too; then, in the tile's own JPG
+    folders (tile_jpg_dirs(lat, lon) -> folders holding <code>_<zl>
+    folders of this tile only), every older texture JPG whose DDS is
+    not newer."""
     out = []
     for t in tiles:
         (lat, lon) = (int(t[:3]), int(t[3:]))
-        for dds in sorted(glob.glob(os.path.join(
-                tiles_dir, f"zOrtho4XP_{t}", "textures", "*.dds"))):
+        tex_dir = os.path.join(tiles_dir, f"zOrtho4XP_{t}", "textures")
+        taken = set()
+        for dds in sorted(glob.glob(os.path.join(tex_dir, "*.dds"))):
             m = TEX.match(os.path.basename(dds))
             if not m or os.path.getmtime(dds) >= cutoff:
                 continue
@@ -56,8 +63,35 @@ def plan(tiles_dir, tiles, cutoff, jpg_dir_of):
             if jdir is None:
                 continue
             jpg = os.path.join(jdir, f"{y}_{x}_{code}{zl}.jpg")
+            taken.add(os.path.normcase(os.path.abspath(jpg)))
             if os.path.isfile(jpg) and os.path.getmtime(jpg) < cutoff:
                 out.append((jpg, True, os.path.getsize(jpg)))
+        for root in (tile_jpg_dirs(lat, lon) if tile_jpg_dirs else ()):
+            out += _left_jpgs(root, tex_dir, cutoff, taken)
+    return out
+
+
+def _left_jpgs(root, tex_dir, cutoff, taken):
+    """Older texture JPGs under root/<code>_<zl>/ not in taken and without
+    a newer DDS (a ref_ colour reference or other file is not a texture)."""
+    out = []
+    if not os.path.isdir(root):
+        return out
+    for sub in sorted(os.listdir(root)):
+        d = JPG_DIR.match(sub)
+        if not d or not os.path.isdir(os.path.join(root, sub)):
+            continue
+        name = re.compile(r"^\d+_\d+_" + re.escape(d[1] + d[2]) + r"\.jpg$")
+        for f in sorted(os.listdir(os.path.join(root, sub))):
+            jpg = os.path.join(root, sub, f)
+            if (not name.match(f)
+                    or os.path.normcase(os.path.abspath(jpg)) in taken
+                    or os.path.getmtime(jpg) >= cutoff):
+                continue
+            dds = os.path.join(tex_dir, f[:-4] + ".dds")
+            if os.path.isfile(dds) and os.path.getmtime(dds) >= cutoff:
+                continue
+            out.append((jpg, True, os.path.getsize(jpg)))
     return out
 
 
@@ -82,7 +116,14 @@ def ortho4xp_jpg_dirs():
         if prov is None:
             return None
         return FNAMES.jpeg_file_dir_from_attributes(lat, lon, zl, prov)
-    return jpg_dir_of
+
+    def tile_jpg_dirs(lat, lon):
+        # the "grouped" and "normal" folder rules: one folder per tile (a
+        # provider's own imagery_dir holds every tile's JPGs: not swept)
+        return [os.path.join(FNAMES.Imagery_dir, FNAMES.long_latlon(lat, lon)),
+                os.path.join(FNAMES.Imagery_dir,
+                             FNAMES.short_latlon(lat, lon))]
+    return (jpg_dir_of, tile_jpg_dirs)
 
 
 def parse(argv):
@@ -110,7 +151,7 @@ def main(argv=None):
         sys.exit(f"{left_file} still lists {len(left)} tiles of another "
                  "batch: finish that batch first.")
     todo = plan(os.path.join(ROOT, "Tiles"), tiles, a.cutoff,
-                ortho4xp_jpg_dirs())
+                *ortho4xp_jpg_dirs())
     for (path, _, _) in todo if a.apply else ():
         os.remove(path)
     n_jpg = sum(1 for (_, j, _) in todo if j)
