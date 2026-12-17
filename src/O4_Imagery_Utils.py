@@ -2872,8 +2872,8 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
         cells = gcd(ref_a.shape[0], water.shape[0], nx * size // GREY.BLOCK)
         wash_cells = GREY.washed_cells(a, ref_a, cells) & \
             (GREY.per_piece(water.astype(numpy.float32), cells) >= 0.5)
-        k = (nx * size // GREY.BLOCK) // cells
-        wash_blocks = numpy.repeat(numpy.repeat(wash_cells, k, 0), k, 1)
+        rep = (nx * size // GREY.BLOCK) // cells
+        wash_blocks = numpy.repeat(numpy.repeat(wash_cells, rep, 0), rep, 1)
         near = (GREY.cell_means(ref_a, nx), GREY.cell_means(a, nx))
         jobs = [(comp, None) for comp in GREY.components(take)] + \
             [(comp, near) for comp in GREY.components(washed)]
