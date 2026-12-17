@@ -78,6 +78,9 @@ MARGIN_DEG = 0.25  # textures and their fade reach beyond the tile's edge
 _lock = threading.Lock()
 _grids = {}
 _failed = set()
+_told = set()
+ETOPO_TRIES = 6
+ETOPO_WAIT = 30  # s, times the try's number (7.5 min in all)  # (tile, consequence) logged
 
 
 def tile_file(lat, lon):
@@ -112,7 +115,23 @@ def _sources(bounds):
 
 
 def make_tile(lat, lon):
-    """Write the tile's ETOPO extract; True if done."""
+    """Write the tile's ETOPO extract; True if done. ETOPO_TRIES tries
+    (a dropped connection must not leave the tile with a fade or sea floor
+    unlike its neighbours'), then the last error is raised."""
+    import time
+    for attempt in range(ETOPO_TRIES):
+        try:
+            return _make_tile_once(lat, lon)
+        except (RuntimeError, OSError) as e:
+            last = e
+            if attempt + 1 < ETOPO_TRIES:
+                # GDAL keeps what /vsicurl/ saw (a failed read too)
+                gdal.VSICurlClearCache()
+                time.sleep(ETOPO_WAIT * (attempt + 1))
+    raise last
+
+
+def _make_tile_once(lat, lon):
     b = _bounds(lat, lon)
     srcs = [u if os.path.isfile(u) else "/vsicurl/" + u for u in _sources(b)]
     gdal.SetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
@@ -140,6 +159,13 @@ def _grid(lat, lon, consequence="its sea colour fades by the distance"
         if key in _grids:
             return _grids[key]
         if key in _failed:
+            # each caller's consequence once (sea_depth_fade's and
+            # sea_bathymetry's differ)
+            if (key, consequence) not in _told:
+                _told.add((key, consequence))
+                UI.lvprint(1, "   WARNING: no sea depth for tile",
+                           FNAMES.short_latlon(lat, lon), "(see above):",
+                           consequence)
             return None
         try:
             if not os.path.isfile(tile_file(lat, lon)):
@@ -150,6 +176,7 @@ def _grid(lat, lon, consequence="its sea colour fades by the distance"
                 numpy.float32)
         except (RuntimeError, OSError, ValueError, AttributeError) as e:
             _failed.add(key)
+            _told.add((key, consequence))
             # a cut or corrupt extract is made again by the next run
             try:
                 os.remove(tile_file(lat, lon))

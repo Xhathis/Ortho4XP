@@ -128,14 +128,37 @@ def test_survey_without_emodnet_is_etopo(monkeypatch):
     assert out.tolist() == [[-20.0]]
 
 
-def test_survey_none_without_either(monkeypatch):
+def test_survey_without_either_fails(monkeypatch):
+    # Laminar's floor beside the neighbours' ETOPO floor would be a step
+    # at the tile border (2026-12-17 review)
     monkeypatch.setattr(SEAF, "_emodnet", lambda lat, lon: None)
     monkeypatch.setattr(DEPTH, "_grid", lambda lat, lon, consequence="": None)
-    assert SEAF.survey(26, -78, numpy.array([26.5]),
-                       numpy.array([-77.5])) is None
+    with pytest.raises(SEAF.SeaFloorError, match="ETOPO"):
+        SEAF.survey(26, -78, numpy.array([26.5]), numpy.array([-77.5]))
 
 
-def test_emodnet_failure_warns_once_and_leaves_no_file(monkeypatch, quiet):
+def test_emodnet_gaps_without_etopo_fail(monkeypatch):
+    em = numpy.array([[-5.0, numpy.nan]] * 2, numpy.float32)
+    monkeypatch.setattr(SEAF, "_emodnet",
+                        lambda lat, lon: (em, (12, 0.5, 0, 56, 0, -0.5)))
+    monkeypatch.setattr(DEPTH, "_grid", lambda lat, lon, consequence="": None)
+    with pytest.raises(SEAF.SeaFloorError):
+        SEAF.survey(55, 12, numpy.array([55.75]), numpy.array([12.75]))
+
+
+def test_inland_raster_asks_no_survey(monkeypatch):
+    def asked(*a):
+        raise AssertionError("survey asked for a raster without sea")
+    monkeypatch.setattr(SEAF, "survey", asked)
+    elev = numpy.full((2, 2), 300, numpy.int16)
+    bathy = numpy.full((2, 2), 280, numpy.int16)  # a lake's floor
+    assert SEAF.sea_floor(61, 9, elev, bathy) is bathy
+
+
+def test_emodnet_failure_fails_the_tile_once_and_leaves_no_file(
+        monkeypatch, quiet):
+    # an ETOPO floor beside neighbours with EMODnet's would show as a step
+    # along the tile border (2026-12-17 review): no DSF instead
     calls = []
 
     def fails(lat, lon, session=None):
@@ -145,11 +168,93 @@ def test_emodnet_failure_warns_once_and_leaves_no_file(monkeypatch, quiet):
         raise OSError("EMODnet answered 503 (text/html)")
 
     monkeypatch.setattr(SEAF, "_fetch_emodnet", fails)
-    assert SEAF._emodnet(66, 13) is None
-    assert SEAF._emodnet(66, 13) is None
+    for _ in range(2):
+        with pytest.raises(SEAF.SeaFloorError):
+            SEAF._emodnet(66, 13)
     assert calls == [(66, 13)]
-    assert len(quiet) == 1 and "WARNING" in quiet[0] and "+66+013" in quiet[0]
+    assert len(quiet) == 1 and "503" in quiet[0] and "+66+013" in quiet[0]
     assert not os.path.exists(SEAF.emod_file(66, 13))
+
+
+class _Answer:
+    def __init__(self, status, content, ctype="image/tiff"):
+        (self.status_code, self.content) = (status, content)
+        self.headers = {"Content-Type": ctype}
+
+
+class _Session:
+    def __init__(self, answers):
+        (self.answers, self.asked) = (list(answers), 0)
+
+    def get(self, url, timeout=None, headers=None):
+        self.asked += 1
+        a = self.answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+
+def test_emodnet_download_is_retried(monkeypatch, tmp_path):
+    import requests
+    monkeypatch.setattr(SEAF, "EMOD_WAIT", 0)
+    monkeypatch.setattr(FNAMES, "Elevation_dir", str(tmp_path))
+    translated = []
+    monkeypatch.setattr(SEAF.gdal, "Translate",
+                        lambda dst, src, **k: translated.append(
+                            open(src, "rb").read()) or open(dst, "wb").write(
+                            b"II*"))
+    s = _Session([_Answer(503, b"<html>", "text/html"),
+                  requests.ConnectionError("reset"),
+                  _Answer(200, b"II*\0tiff")])
+    assert SEAF._fetch_emodnet(66, 13, session=s)
+    assert s.asked == 3 and translated == [b"II*\0tiff"]
+    assert os.path.isfile(SEAF.emod_file(66, 13))
+
+
+def test_emodnet_download_gives_up_after_its_tries(monkeypatch, tmp_path):
+    monkeypatch.setattr(SEAF, "EMOD_WAIT", 0)
+    monkeypatch.setattr(FNAMES, "Elevation_dir", str(tmp_path))
+    s = _Session([_Answer(504, b"<html>", "text/html")] * SEAF.EMOD_TRIES)
+    with pytest.raises(OSError, match="504"):
+        SEAF._fetch_emodnet(66, 13, session=s)
+    assert s.asked == SEAF.EMOD_TRIES
+    assert not os.path.exists(SEAF.emod_file(66, 13))
+
+
+def test_unreadable_kept_emodnet_file_is_fetched_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(FNAMES, "Elevation_dir", str(tmp_path))
+    path = SEAF.emod_file(66, 13)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "wb").write(b"cut")
+    fetched = []
+
+    def fetch(lat, lon, session=None):
+        fetched.append(1)
+        open(path, "wb").write(b"good")
+
+    def read(p):
+        if open(p, "rb").read() != b"good":
+            raise RuntimeError("not a TIFF")
+        return (numpy.zeros((2, 2), numpy.float32), (13, 1, 0, 67, 0, -1))
+
+    monkeypatch.setattr(SEAF, "_fetch_emodnet", fetch)
+    monkeypatch.setattr(SEAF, "_read_emodnet", read)
+    (arr, gt) = SEAF._emodnet(66, 13)
+    assert fetched == [1] and arr.shape == (2, 2)
+
+
+def test_floor_without_survey_fails_once_and_keeps_the_raster(monkeypatch,
+                                                              quiet):
+    def no(*a):
+        raise SEAF.SeaFloorError("no EMODnet depth for tile +66+013")
+    monkeypatch.setattr(SEAF, "survey", no)
+    floor = SEAF.Floor(66, 13)
+    (elev, bathy) = (numpy.zeros((3, 3)), numpy.full((3, 3), -20))
+    for _ in range(2):
+        assert (floor.sea_floor(elev, bathy) == bathy).all()
+    assert floor.failed
+    assert len(quiet) == 1 and quiet[0].startswith("ERROR: sea_bathymetry")
+    assert "+66+013" in quiet[0] and "not built" in quiet[0]
 
 
 def test_outside_emodnet_asks_nothing(monkeypatch):
@@ -234,3 +339,16 @@ def test_extract_leaves_an_unknown_raster_format(gs, monkeypatch):
     (bDEMN, bDEMS) = DSF.extract_elevation_and_bathymetry_data(55, 12, floor)
     assert _bathy_of(bDEMS)[0, 0] == -50
     assert floor.depth is None and floor.fetch(12.5, 55.5) == 1.0
+
+
+def test_extract_with_a_failed_survey_marks_the_floor(gs, monkeypatch):
+    # build_dsf then stops before the pools: no DSF, no texture asked
+    (elev, bathy) = _rasters()
+    gs.write_bytes(_dsf_bytes(elev, bathy, _info(N, N)))
+
+    def no(*a):
+        raise SEAF.SeaFloorError("no ETOPO depth for tile +55+012")
+    monkeypatch.setattr(SEAF, "survey", no)
+    floor = SEAF.Floor(55, 12)
+    DSF.extract_elevation_and_bathymetry_data(55, 12, floor)
+    assert floor.failed
