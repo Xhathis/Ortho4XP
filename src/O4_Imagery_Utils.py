@@ -2821,9 +2821,10 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
                  land_too=False):
     """Replace GO2's grey placeholder pieces of big_image (#207,
     O4_Grey_Pieces) by imagery_fallback pieces real at this very level
-    (_clean_alt_pieces): for each placeholder, the provider that has the
-    most of its pieces (then the least white: Arc has a cloud over half of
-    Anegada's south column), then the next one for the pieces still left,
+    (_clean_alt_pieces): for each placeholder, the least white provider
+    (Arc has a cloud over half of Anegada's south column; near ties by the
+    most pieces, then imagery_fallback order), then the next one for the
+    pieces still left,
     then enlarged pieces for what is left after that;
     colour matched by ring_field on the pieces around them (water
     counted), pasted on the placeholder and its blended edge. water:
@@ -2906,13 +2907,17 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
                         cands.append((len(got), white, k, alt, got))
                     if not cands:
                         break
-                    # the most pieces; then the least white, near ties
-                    # in imagery_fallback order (#202)
-                    most = max(c[0] for c in cands)
-                    cands = [c for c in cands if c[0] == most]
+                    # the least white first (a cloud in a fallback is no
+                    # photo of the sea either: Arc's over half of
+                    # Anegada's south column); among near ties
+                    # (SNOW_TIE, #202) the most pieces, then
+                    # imagery_fallback order. The pieces a clear provider
+                    # lacks come from the next round.
                     least = min(c[1] for c in cands)
+                    cands = [c for c in cands if c[1] <= least + SNOW_TIE]
+                    most = max(c[0] for c in cands)
                     (_, _, k, alt, got) = min(
-                        (c for c in cands if c[1] <= least + SNOW_TIE),
+                        (c for c in cands if c[0] == most),
                         key=lambda c: c[2])
                     _paste_grey(big_image, sorted(got), got,
                                 _alt_fetch(alt, x0, y0, zoomlevel, session),
