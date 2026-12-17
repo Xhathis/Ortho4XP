@@ -78,6 +78,10 @@ Settings marked *opt-in* are off by default.
   X-Plane's flatten, with their Global Airports 3D (#123, #124).
 - `aeroway=airstrip` lines are runways; lifecycle-prefixed tags are no
   airport (#130, #161).
+- Airport covers (`cover_airports_with_highres`) end at the shore: the
+  sea inside the cover keeps the texture around it, so the cover's
+  square edge (another capture) is not drawn across reefs and lagoons;
+  `cover_sea` keeps the old behaviour (#213).
 
 ## Imagery
 
@@ -100,7 +104,10 @@ Settings marked *opt-in* are off by default.
   also shows four levels lower (ice, glaciers, salt pans) is left
   (#207). The same for its smooth, washed-out grey-blue sea pieces, far
   paler than its image four levels lower, when a fallback has real detail
-  much closer to that colour (#211).
+  much closer to that colour (#211). Where no snow falls, also its
+  streaky white blocks over part of a piece (a reef or a salt pond white
+  at z16 only), from a fallback with detail that is not white there
+  (#214).
 
 ## X-Plane 12 water
 
