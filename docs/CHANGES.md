@@ -104,10 +104,7 @@ Settings marked *opt-in* are off by default.
   also shows four levels lower (ice, glaciers, salt pans) is left
   (#207). The same for its smooth, washed-out grey-blue sea pieces, far
   paler than its image four levels lower, when a fallback has real detail
-  much closer to that colour (#211). Where no snow falls, also its
-  streaky white blocks over part of a piece (a reef or a salt pond white
-  at z16 only), from a fallback with detail that is not white there
-  (#214).
+  much closer to that colour (#211).
 
 ## X-Plane 12 water
 
