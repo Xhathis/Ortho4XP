@@ -59,6 +59,17 @@ EMOD_URL = ("https://ows.emodnet-bathymetry.eu/wcs?service=WCS&version=2.0.1"
             "&request=GetCoverage&coverageId=emodnet__mean&format=image/tiff"
             "&subset=Lat({:.4f},{:.4f})&subset=Long({:.4f},{:.4f})")
 EMOD_MARGIN = 0.02  # deg around the tile (the raster's edge posts)
+# A failed EMODnet download is retried, and then fails the tile's DSF: an
+# ETOPO floor beside its neighbours' EMODnet floor would show as a straight
+# step along the tile border in clear shallow water (2026-12-17 review).
+EMOD_TRIES = 6
+EMOD_WAIT = 30  # s, times the try's number (7.5 min in all)
+
+
+class SeaFloorError(Exception):
+    """The tile's survey (EMODnet in its grid, ETOPO) could not be had:
+    its DSF is not built."""
+
 
 _failed = set()
 
@@ -76,25 +87,42 @@ def in_emodnet(lat, lon):
 
 
 def _fetch_emodnet(lat, lon, session=None):
-    """Download the tile's EMODnet extract (atomic write); True if done."""
+    """Download the tile's EMODnet extract (atomic write); True if done.
+    EMOD_TRIES tries, then the last error is raised."""
+    import time
     import requests
-    from O4_Version import version
+    from O4_Version import user_agent
     m = EMOD_MARGIN
     url = EMOD_URL.format(lat - m, lat + 1 + m, lon - m, lon + 1 + m)
     s = session or requests.Session()
-    r = s.get(url, timeout=(30, 300),
-              headers={"User-Agent": f"Ortho4XP/{version}"
-                       " (https://github.com/Xhathis/Ortho4XP)"})
-    if r.status_code != 200 or not r.content.startswith((b"II", b"MM")):
-        raise OSError(f"EMODnet answered {r.status_code}"
-                      f" ({r.headers.get('Content-Type', '?')})")
+    try:
+        content = None
+        for attempt in range(EMOD_TRIES):
+            try:
+                r = s.get(url, timeout=(30, 300),
+                          headers={"User-Agent": user_agent})
+                if (r.status_code == 200
+                        and r.content.startswith((b"II", b"MM"))):
+                    content = r.content
+                    break
+                last = OSError(f"EMODnet answered {r.status_code}"
+                               f" ({r.headers.get('Content-Type', '?')})")
+            except requests.RequestException as e:
+                last = e
+            if attempt + 1 < EMOD_TRIES:
+                time.sleep(EMOD_WAIT * (attempt + 1))
+        if content is None:
+            raise last
+    finally:
+        if session is None:
+            s.close()
     path = emod_file(lat, lon)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     raw = FNAMES.temp_path_for(path) + ".raw.tif"
     tmp = FNAMES.temp_path_for(path)
     try:
         with open(raw, "wb") as f:
-            f.write(r.content)
+            f.write(content)
         # compressed: WCS sends 32 bit floats uncompressed (9 MB a tile)
         gdal.Translate(tmp, raw, format="GTiff",
                        creationOptions=["COMPRESS=DEFLATE", "PREDICTOR=3"])
@@ -108,32 +136,52 @@ def _fetch_emodnet(lat, lon, session=None):
     return True
 
 
+def _read_emodnet(path):
+    ds = gdal.Open(path)
+    arr = ds.GetRasterBand(1).ReadAsArray().astype(numpy.float32)
+    gt = ds.GetGeoTransform()
+    ds = None
+    return (arr, gt)
+
+
 def _emodnet(lat, lon):
     """(array, geotransform) of the tile's EMODnet extract (MSL m, NaN
-    where EMODnet has none), or None (outside its grid, or failed: logged
-    once per run, ETOPO alone is used then)."""
-    if not in_emodnet(lat, lon) or (lat, lon) in _failed:
+    where EMODnet has none), or None outside its grid. SeaFloorError when
+    it cannot be had (logged once per run): the tile must not take ETOPO's
+    floor beside neighbours with EMODnet's."""
+    if not in_emodnet(lat, lon):
         return None
+    if (lat, lon) in _failed:
+        raise SeaFloorError(f"no EMODnet depth for tile"
+                            f" {FNAMES.short_latlon(lat, lon)}")
     path = emod_file(lat, lon)
     try:
+        if not has_gdal:
+            raise RuntimeError("no Gdal")
+        fetched = False
         if not os.path.isfile(path):
-            if not has_gdal:
-                raise RuntimeError("no Gdal")
             _fetch_emodnet(lat, lon)
-        ds = gdal.Open(path)
-        arr = ds.GetRasterBand(1).ReadAsArray().astype(numpy.float32)
-        gt = ds.GetGeoTransform()
-        ds = None
+            fetched = True
+        try:
+            (arr, gt) = _read_emodnet(path)
+        except RuntimeError:
+            if fetched:
+                raise
+            # an unreadable file kept from an earlier run: fetched again
+            os.remove(path)
+            _fetch_emodnet(lat, lon)
+            (arr, gt) = _read_emodnet(path)
     except Exception as e:  # requests, Gdal and OS errors alike
         _failed.add((lat, lon))
         try:
-            os.remove(path)  # a cut file is fetched again by the next run
+            os.remove(path)  # fetched again by the next run
         except OSError:
             pass
         UI.lvprint(1, "   WARNING: no EMODnet depth for tile",
                    FNAMES.short_latlon(lat, lon),
-                   f"({type(e).__name__}: {e}): ETOPO's is used.")
-        return None
+                   f"({type(e).__name__}: {e}).")
+        raise SeaFloorError(f"no EMODnet depth for tile"
+                            f" {FNAMES.short_latlon(lat, lon)}") from e
     return (arr, gt)
 
 
@@ -160,31 +208,36 @@ def _sample(arr, gt, lat, lon):
 def survey(lat, lon, lats, lons):
     """The sea floor's elevation (MSL m) at those latitudes (rows) and
     longitudes (columns): EMODnet's where it has one, else ETOPO's; NaN
-    where neither has; None if neither can be had for the tile."""
+    where neither has. SeaFloorError if one it needs cannot be had (a
+    floor unlike the neighbours' would end in a step at the tile border)."""
     out = None
     em = _emodnet(lat, lon)
     if em is not None:
         out = _sample(em[0], em[1], lats, lons)
     if out is None or numpy.isnan(out).any():
-        g = DEPTH._grid(lat, lon,
-                        "its sea floor stays Global Scenery's where"
-                        " EMODnet has none.")
-        if g is not None:
-            (a, b) = g
-            gt = (b[0], (b[2] - b[0]) / a.shape[1], 0,
-                  b[3], 0, -(b[3] - b[1]) / a.shape[0])
-            et = _sample(a, gt, lats, lons)
-            out = et if out is None else numpy.where(numpy.isnan(out),
-                                                     et, out)
+        g = DEPTH._grid(lat, lon, "sea_bathymetry needs it.")
+        if g is None:
+            raise SeaFloorError(f"no ETOPO depth for tile"
+                                f" {FNAMES.short_latlon(lat, lon)}")
+        (a, b) = g
+        gt = (b[0], (b[2] - b[0]) / a.shape[1], 0,
+              b[3], 0, -(b[3] - b[1]) / a.shape[0])
+        et = _sample(a, gt, lats, lons)
+        out = et if out is None else numpy.where(numpy.isnan(out), et, out)
     return out
 
 
 def sea_floor(lat, lon, elev, bathy):
     """Laminar's raster bathy (int16, rows from the south, post-centric,
     as elev, its elevation raster) with the survey's floor in its sea
-    cells (int16, same shape); bathy itself if no survey. Logs the share
-    taken."""
+    cells (int16, same shape); bathy itself without sea cells. Logs the
+    share taken. SeaFloorError from survey()."""
     (h, w) = bathy.shape
+    sea = (bathy < elev) & (elev <= SEA_ELEV)
+    if not sea.any():
+        # nothing to take: an inland tile asks no survey (and cannot fail
+        # for one)
+        return bathy
     lats = lat + numpy.arange(h) / (h - 1)
     lons = lon + numpy.arange(w) / (w - 1)
     # survey() wants rows from the north
@@ -192,13 +245,11 @@ def sea_floor(lat, lon, elev, bathy):
     if floor is None:
         return bathy
     floor = floor[::-1]
-    sea = (bathy < elev) & (elev <= SEA_ELEV)
     take = sea & numpy.isfinite(floor) & (floor < SURVEY_SEA)
     new = numpy.clip(numpy.round(numpy.nan_to_num(floor)), -DEPTH_CAP, -1)
     out = numpy.where(take, new, bathy).astype(numpy.int16)
-    if sea.any():
-        UI.vprint(1, "     Sea floor from the survey for",
-                  f"{100 * take.sum() / sea.sum():.0f}% of the sea cells.")
+    UI.vprint(1, "     Sea floor from the survey for",
+              f"{100 * take.sum() / sea.sum():.0f}% of the sea cells.")
     return out
 
 
@@ -209,9 +260,19 @@ class Floor:
     def __init__(self, lat, lon):
         (self.lat, self.lon) = (lat, lon)
         self.depth = None
+        self.failed = False  # its survey could not be had: no DSF
 
     def sea_floor(self, elev, bathy):
-        return sea_floor(self.lat, self.lon, elev, bathy)
+        try:
+            return sea_floor(self.lat, self.lon, elev, bathy)
+        except SeaFloorError as e:
+            if not self.failed:
+                UI.lvprint(0, "ERROR: sea_bathymetry:", e, "- the DSF is"
+                           " not built (a floor unlike its neighbours'"
+                           " would show at the tile border); run step 3"
+                           " again later.")
+            self.failed = True
+            return bathy
 
     def keep(self, elev, bathy):
         """The rasters as written in the DSF (rows from the south)."""

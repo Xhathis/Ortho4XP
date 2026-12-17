@@ -765,7 +765,7 @@ def build_dsf(tile, download_queue):
         sea_floor = SEAF.Floor(tile.lat, tile.lon)
         rasters = extract_elevation_and_bathymetry_data(
             tile.lat, tile.lon, sea_floor)
-        if rasters is None:
+        if rasters is None or sea_floor.failed:
             return 0
 
     def fetch_ratio(n):

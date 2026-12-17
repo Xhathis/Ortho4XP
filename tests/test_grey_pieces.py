@@ -226,6 +226,25 @@ def test_pieces_one_fallback_lacks_come_from_the_next(pieces):
     assert not GREY.grain_blocks(arr(im)).any()
 
 
+def cloudy_sea(x, y):
+    """other_sea with a smooth white cloud over 40% of the piece."""
+    im = other_sea(x, y)
+    im.paste(textured((235, 236, 238), 40, seed=x + y, noise=2), (12, 12))
+    return im
+
+
+def test_clear_fallback_before_one_with_more_pieces_and_a_cloud(pieces):
+    # the least white first (2026-12-17 review): A has every piece but a
+    # cloud on each; B is clear but lacks the bottom row, which then comes
+    # from A
+    (alt, _, _) = pieces
+    (x0, y0) = BOX[:2]
+    alt["A"] = cloudy_sea
+    alt["B"] = lambda x, y: other_sea(x, y) if y - y0 < 7 else None
+    assert IMG._grey_pieces(texture(), BOX, 16, IMG.providers_dict["T"],
+                            WET) == {"B": 4, "A": 2}
+
+
 def test_no_fallback_leaves_it(pieces):
     im = texture()
     before = arr(im)

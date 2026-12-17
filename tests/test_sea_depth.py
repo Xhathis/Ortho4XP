@@ -19,6 +19,7 @@ def clean(monkeypatch, tmp_path):
     monkeypatch.setattr(FNAMES, "Elevation_dir", str(tmp_path / "Elevation_data"))
     monkeypatch.setattr(DEPTH, "_grids", {})
     monkeypatch.setattr(DEPTH, "_failed", set())
+    monkeypatch.setattr(DEPTH, "_told", set())
     monkeypatch.setattr(DEPTH, "sea_depth_fade", True)
     return tmp_path
 
@@ -75,6 +76,54 @@ def test_failure_is_remembered(clean, monkeypatch):
     for _ in range(3):
         assert DEPTH.depth_weights(25, -78, numpy.array([25.5]), numpy.array([-77.5])) is None
     assert len(calls) == 1
+
+
+def test_etopo_download_is_retried(clean, monkeypatch):
+    monkeypatch.setattr(DEPTH, "ETOPO_WAIT", 0)
+    cleared = []
+    monkeypatch.setattr(DEPTH.gdal, "VSICurlClearCache",
+                        lambda: cleared.append(1))
+    tries = []
+
+    def once(lat, lon):
+        tries.append(1)
+        if len(tries) < 3:
+            raise RuntimeError("HTTP response code: 503")
+        return True
+    monkeypatch.setattr(DEPTH, "_make_tile_once", once)
+    assert DEPTH.make_tile(25, -78)
+    assert len(tries) == 3 and len(cleared) == 2
+
+
+def test_etopo_download_gives_up_after_its_tries(clean, monkeypatch):
+    monkeypatch.setattr(DEPTH, "ETOPO_WAIT", 0)
+    monkeypatch.setattr(DEPTH.gdal, "VSICurlClearCache", lambda: None)
+    tries = []
+
+    def once(lat, lon):
+        tries.append(1)
+        raise OSError("connection reset")
+    monkeypatch.setattr(DEPTH, "_make_tile_once", once)
+    with pytest.raises(OSError, match="reset"):
+        DEPTH.make_tile(25, -78)
+    assert len(tries) == DEPTH.ETOPO_TRIES
+
+
+def test_each_consequence_of_a_failure_is_logged_once(clean, monkeypatch):
+    # sea_depth_fade asks first; sea_bathymetry's consequence differs and
+    # must be in the log too (2026-12-17 review)
+    logged = []
+    monkeypatch.setattr(DEPTH.UI, "lvprint", lambda level, *a: logged.append(
+        " ".join(str(x) for x in a)))
+
+    def boom(lat, lon):
+        raise RuntimeError("HTTP 503")
+    monkeypatch.setattr(DEPTH, "make_tile", boom)
+    for _ in range(2):
+        assert DEPTH._grid(25, -78) is None
+        assert DEPTH._grid(25, -78, "its floor stays.") is None
+    assert len(logged) == 2
+    assert "fades" in logged[0] and "its floor stays." in logged[1]
 
 
 def test_make_tile_from_a_local_file(clean, monkeypatch):

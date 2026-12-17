@@ -99,6 +99,53 @@ def test_refetch_plan_takes_old_textures_and_their_jpgs(tmp_path):
     assert sorted(asked) == [(55, 12, 16, "GO2"), (55, 12, 18, "BI")]
 
 
+def test_refetch_plan_takes_older_jpgs_no_dds_uses(tmp_path):
+    # a JPG cached for a texture the old mesh did not use would be
+    # converted by the new one without the download-time settings
+    refetch = _load("refetch_textures")
+    tex = tmp_path / "Tiles" / "zOrtho4XP_+55+012" / "textures"
+    tex.mkdir(parents=True)
+    root = tmp_path / "jpg" / "+55+012"
+    (root / "GO2_16").mkdir(parents=True)
+    (root / "BI_18").mkdir()
+    (root / "misc").mkdir()
+    old, new = 1_700_000_000, 1_800_000_000
+    files = {
+        tex / "100_216_GO216.dds": new,
+        root / "GO2_16" / "100_200_GO216.jpg": old,   # no DDS: goes
+        root / "GO2_16" / "100_216_GO216.jpg": old,   # newer DDS: stays
+        root / "GO2_16" / "100_232_GO216.jpg": new,   # newer: stays
+        root / "GO2_16" / "ref_6_12_GO212.jpg": old,  # colour ref: stays
+        root / "BI_18" / "400_800_GO216.jpg": old,    # not its folder's
+        root / "misc" / "1_2_GO216.jpg": old,         # not a texture folder
+    }
+    for (p, when) in files.items():
+        p.write_bytes(b"z" * 3)
+        os.utime(p, (when, when))
+    todo = refetch.plan(str(tmp_path / "Tiles"), ["+55+012"], 1_750_000_000,
+                        lambda *a: str(root / "GO2_16"),
+                        lambda lat, lon: [str(root), str(tmp_path / "none")])
+    assert [(os.path.basename(p), j) for (p, j, _) in todo] == \
+        [("100_200_GO216.jpg", True)]
+
+
+def test_refetch_plan_lists_a_jpg_once(tmp_path):
+    refetch = _load("refetch_textures")
+    tex = tmp_path / "Tiles" / "zOrtho4XP_+55+012" / "textures"
+    tex.mkdir(parents=True)
+    jdir = tmp_path / "jpg" / "+55+012" / "GO2_16"
+    jdir.mkdir(parents=True)
+    old = 1_700_000_000
+    for p in (tex / "100_200_GO216.dds", jdir / "100_200_GO216.jpg"):
+        p.write_bytes(b"z")
+        os.utime(p, (old, old))
+    todo = refetch.plan(str(tmp_path / "Tiles"), ["+55+012"], 1_750_000_000,
+                        lambda *a: str(jdir),
+                        lambda lat, lon: [str(jdir.parent)])
+    assert sorted(os.path.basename(p) for (p, _, _) in todo) == \
+        ["100_200_GO216.dds", "100_200_GO216.jpg"]
+
+
 def test_refetch_needs_a_valid_date():
     refetch = _load("refetch_textures")
     assert refetch.parse(["l.txt", "--before", "2026-12-16T12:00"]).cutoff > 0
