@@ -2116,19 +2116,39 @@ class Ortho4XP_Earth_Preview(tk.Toplevel):
         if not self.dico_tiles_todo:
             UI.vprint(1, "Unable to erase cached data: No tiles selected.")
             return
+        if UI.is_working:
+            # A running batch would lose the files it is building (#227).
+            UI.vprint(1, "Unable to erase data while a build is running.")
+            return
         list_lat_lon = sorted(self.dico_tiles_todo.keys())
+        tiles_too = not self.grouped and (
+            self.v_["Tile (whole)"].get() or self.v_["Tile (textures)"].get()
+        )
+        if tiles_too and not messagebox.askokcancel(
+            "Ortho4XP",
+            f"Delete built tile data of {len(list_lat_lon)} tile(s)? "
+            "This cannot be undone.",
+            parent=self,
+        ):
+            return
+        # Each kind's result used to replace the one before, so "No cached
+        # data found" followed a deletion whenever the last kind ticked had
+        # nothing (#227).
         data_deleted = False
         for lat, lon in list_lat_lon:
             if self.v_["OSM data"].get():
-                data_deleted = self.delete_osm_data(lat, lon)
+                data_deleted = self.delete_osm_data(lat, lon) or data_deleted
             if self.v_["Mask data"].get():
-                data_deleted = self.delete_mask_data(lat, lon)
+                data_deleted = self.delete_mask_data(lat, lon) or data_deleted
             if self.v_["Jpeg imagery"].get():
-                data_deleted = self.delete_jpeg_imagery(lat, lon)
+                data_deleted = (self.delete_jpeg_imagery(lat, lon)
+                                or data_deleted)
             if self.v_["Tile (whole)"].get() and not self.grouped:
-                data_deleted = self.delete_tile_whole(lat, lon)
+                data_deleted = (self.delete_tile_whole(lat, lon)
+                                or data_deleted)
             if self.v_["Tile (textures)"].get() and not self.grouped:
-                data_deleted = self.delete_tile_textures(lat, lon)
+                data_deleted = (self.delete_tile_textures(lat, lon)
+                                or data_deleted)
         if data_deleted:
             UI.vprint(1, "Selected cached data removed.")
         else:
