@@ -34,7 +34,15 @@ Settings marked *opt-in* are off by default.
   (#44, #46, #78, #81, #112).
 - The GUI's tile window selects the tiles the last batch did not build
   (#79).
-- Tile lists accept comments and a BOM (#108, #141).
+- Tile lists accept comments and a BOM (#108, #141); a tile listed twice
+  is built once, a line that is no tile is left out (#222).
+- Each tile starts from the batch's provider, zoom level and zones; a
+  tile without a config took the previous tile's in a sequential batch
+  (#221). Stop between two tiles ends a sequential batch (#223); an error
+  in the parallel scheduler stops its workers (#224).
+- Neighbouring tiles converting the same border texture at once no
+  longer share a temporary file (#219); nvcompress reads TGA instead of
+  PNG, the same DDS about a second faster per texture (#220).
 
 ## OpenStreetMap data
 
@@ -131,6 +139,13 @@ Settings marked *opt-in* are off by default.
   `tile_check` checks each new DSF (#157).
 - The GUI loads and saves the configuration of the tile it shows (#160).
 - macOS before Python 3.13: the Earth window opens again (#210).
+- Closing the window during a build asks, then stops the build; the
+  progress bars are updated from the GUI thread, so a closed window no
+  longer leaves python running (#225). The Earth window's Delete reports
+  what it deleted, asks before deleting built tiles and waits for a
+  running build (#227).
+- A binary file beside a patch's OBJ8 objects no longer fails step 1
+  (#226). The Windows launchers run from their own folder (#228).
 
 ## Tools and tests
 
@@ -139,6 +154,8 @@ Settings marked *opt-in* are off by default.
   `refetch_textures.py` (`run_chunks.ps1 -RefetchBefore`) makes built
   tiles fetch their textures again, so that imagery settings switched on
   later reach them (older cached JPGs no texture uses go too, #217).
+  `run_chunks.ps1` reads the batch summary when a tile was open sea
+  (#218).
 - About 1,300 pytest unit tests; they run in an empty temporary folder
   and never touch your tiles, caches or config.
 - `install_windows.bat` sets up Python 3.13 with the bundled wheels.
