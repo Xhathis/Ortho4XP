@@ -538,14 +538,9 @@ class Vector_Map:
                         numpy.hstack([way, alti_way]), marker, check
                     )
                 try:
-                    if marker in self.seeds:
-                        self.seeds[marker].append(
-                            numpy.array(polygon.representative_point().coords[0])
-                        )
-                    else:
-                        self.seeds[marker] = [
-                            numpy.array(polygon.representative_point().coords[0])
-                        ]
+                    self.seeds.setdefault(marker, []).append(
+                        seed_point(polygon)
+                    )
                 except Exception:
                     UI.lvprint(
                         2,
@@ -883,6 +878,49 @@ def ensure_MultiPolygon(input_geometry):
         )
     else:
         return geometry.MultiPolygon()
+
+
+# Triangle4XP spreads a seed's marker over the triangles around it until it
+# meets segments carrying that marker. A seed on such a segment - its own
+# polygon's outline - can start on the outside and mark everything beyond
+# (#229: shapely's representative_point lay exactly on a pond's staircase
+# shore at +64-052, and nearly all its land became inland water). Ten times
+# SNAP_TOL, as insert_way moves a vertex by up to SNAP_TOL.
+SEED_CLEARANCE = 10 * SNAP_TOL
+
+
+def seed_point(polygon):
+    """(x, y) array of a point inside polygon for Triangle4XP's regional
+    attributes, at least SEED_CLEARANCE from its outline (holes too) when
+    the polygon is wide enough; else the most inner point found. The
+    representative point whenever it is that far inside (the usual case,
+    so seeds and meshes stay as they were)."""
+    point = polygon.representative_point()
+    boundary = polygon.boundary
+    dist = boundary.distance(point)
+    if dist >= SEED_CLEARANCE:
+        return numpy.array(point.coords[0])
+    best = (dist if polygon.contains(point) else -1.0, point)
+    candidates = []
+    try:
+        inner = ensure_MultiPolygon(polygon.buffer(-SEED_CLEARANCE))
+        candidates += [piece.representative_point() for piece in
+                       sorted(inner.geoms, key=lambda g: -g.area)]
+    except (ShapelyError, ValueError):
+        pass
+    try:
+        candidates.append(ops.polylabel(polygon, tolerance=SEED_CLEARANCE / 10))
+    except (ShapelyError, ValueError):
+        pass
+    for cand in candidates:
+        if cand.is_empty or not polygon.contains(cand):
+            continue
+        d = boundary.distance(cand)
+        if d > best[0]:
+            best = (d, cand)
+        if d >= SEED_CLEARANCE:
+            break
+    return numpy.array(best[1].coords[0])
 
 
 ################################################################################
