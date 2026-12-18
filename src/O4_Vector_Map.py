@@ -1271,7 +1271,10 @@ def include_patches(vector_map, tile):
         for pfile_name in os.listdir(os.path.join(patch_dir, pdir_name)):
             pfile_namelong = os.path.join(patch_dir, pdir_name, pfile_name)
             try:
-                with open(pfile_namelong, "r") as pfile:
+                # errors="replace": a texture or Thumbs.db next to the
+                # objects raised UnicodeDecodeError and failed step 1 (#226);
+                # it has no ANCHOR line and is skipped below.
+                with open(pfile_namelong, "r", errors="replace") as pfile:
                     firstline = pfile.readline()
             except OSError:
                 continue
