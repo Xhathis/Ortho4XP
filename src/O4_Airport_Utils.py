@@ -1324,7 +1324,7 @@ def encode_runways_taxiways_and_aprons(
                 )
             ).geoms:
                 seeds["RUNWAY"].append(
-                    numpy.array(subpol.representative_point().coords[0])
+                    VECT.seed_point(subpol)
                 )
             for subpol in VECT.ensure_MultiPolygon(
                 pol.intersection(
@@ -1332,7 +1332,7 @@ def encode_runways_taxiways_and_aprons(
                 )
             ).geoms:
                 seeds["RUNWAY"].append(
-                    numpy.array(subpol.representative_point().coords[0])
+                    VECT.seed_point(subpol)
                 )
         ## Then taxiways
         ## Not sure if it is best to separate them from the runway or not...
@@ -1377,7 +1377,7 @@ def encode_runways_taxiways_and_aprons(
                 vector_map.insert_way(
                     numpy.hstack([way, alti_way]), "TAXIWAY", check=True
                 )
-            seeds["TAXIWAY"].append(numpy.array(pol.representative_point().coords[0]))
+            seeds["TAXIWAY"].append(VECT.seed_point(pol))
         ## Try to bring some aprons with, we are looking for the small ones 
         # along runways, you just need to add the 'include' tag to that apron 
         # in JOSM (local copy)
@@ -1411,7 +1411,7 @@ def encode_runways_taxiways_and_aprons(
                         numpy.hstack([way, alti_way]), "APRON", check=True
                     )
                     seeds["APRON"].append(
-                        numpy.array(apron_pol.representative_point().coords[0])
+                        VECT.seed_point(apron_pol)
                     )
             except Exception as e:
                 # Geometry from OSM data; this apron is left out of the mesh.
@@ -1468,7 +1468,7 @@ def encode_hangars(tile, dico_airports, vector_map, patches_list):
                 vector_map.insert_way(
                     numpy.hstack([way, alti_way]), "HANGAR", check=True
                 )
-                seeds.append(numpy.array(pol.representative_point().coords[0]))
+                seeds.append(VECT.seed_point(pol))
     if seeds:
         if "HANGAR" in vector_map.seeds:
             vector_map.seeds["HANGAR"] += seeds
@@ -1513,7 +1513,7 @@ def flatten_helipads(airport_layer, vector_map, tile, treated_area):
         # alti_way=numpy.ones((len(way),1))*numpy.mean(tile.dem.alt_vec(way))
         # vector_map.insert_way(numpy.hstack([way,alti_way]),'INTERP_ALT',
         # check=True)
-        # seeds.append(numpy.array(pol.representative_point().coords[0]))
+        # seeds.append(VECT.seed_point(pol))
         total += 1
     helipad_area = ops.unary_union(multipol)
     # helipads that are only encoded as nodes, they will be grown into hexagons
@@ -1564,7 +1564,7 @@ def flatten_helipads(airport_layer, vector_map, tile, treated_area):
         vector_map.insert_way(
             numpy.hstack([way, alti_way]), "INTERP_ALT", check=True
         )
-        seeds.append(numpy.array(pol.representative_point().coords[0]))
+        seeds.append(VECT.seed_point(pol))
     if seeds:
         if "INTERP_ALT" in vector_map.seeds:
             vector_map.seeds["INTERP_ALT"] += seeds
