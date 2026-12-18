@@ -717,7 +717,7 @@ def include_sea(vector_map, tile):
             list(remainder.geoms) + list(loops.geoms)
         )
         sea_area = VECT.coastline_to_MultiPolygon(
-            coastline, tile.lat, tile.lon, custom_source
+            coastline, tile.lat, tile.lon, custom_source, tile.dem.alt_vec
         )
         if sea_area is None:
             # Building on gave a tile without any sea that a batch counted

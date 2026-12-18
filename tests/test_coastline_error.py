@@ -61,3 +61,52 @@ def test_include_sea_seeds_the_sea_on_a_good_coastline(monkeypatch):
     result, vector_map = _run_include_sea(monkeypatch, CROSSING)
     assert not UI.red_flag
     assert len(vector_map.seeds["SEA"]) == 1
+
+
+# #232: two islets tagged natural=coastline on land (anticlockwise rings,
+# no coastline crossing the border) made a whole inland tile open sea.
+ISLETS = geometry.MultiLineString([
+    [(0.30, 0.30), (0.31, 0.30), (0.31, 0.31), (0.30, 0.31), (0.30, 0.30)],
+    [(0.60, 0.60), (0.61, 0.60), (0.61, 0.61), (0.60, 0.61), (0.60, 0.60)],
+])
+# A clockwise ring: sea inside, with an island (anticlockwise) in it.
+INNER_SEA = geometry.MultiLineString([
+    [(0.2, 0.2), (0.2, 0.8), (0.8, 0.8), (0.8, 0.2), (0.2, 0.2)],
+    [(0.4, 0.4), (0.5, 0.4), (0.5, 0.5), (0.4, 0.5), (0.4, 0.4)],
+])
+
+
+def _alt(z):
+    return lambda way: numpy.full(len(way), float(z))
+
+
+def test_islets_on_a_land_border_give_no_sea(_quiet):
+    sea = VECT.coastline_to_MultiPolygon(ISLETS, 44, -112, alt_vec=_alt(1800))
+    assert sea is not None and sea.is_empty
+    assert "border is land" in " ".join(_quiet)
+
+
+def test_islets_in_open_sea_stay_islands():
+    sea = VECT.coastline_to_MultiPolygon(ISLETS, 44, -112, alt_vec=_alt(0))
+    assert abs(sea.area - (1 - 2e-4)) < 1e-9
+    # without a DEM the old rule holds
+    sea = VECT.coastline_to_MultiPolygon(ISLETS, 44, -112)
+    assert abs(sea.area - (1 - 2e-4)) < 1e-9
+
+
+def test_interior_sea_on_land_keeps_its_island():
+    sea = VECT.coastline_to_MultiPolygon(INNER_SEA, 44, -112, alt_vec=_alt(300))
+    assert abs(sea.area - (0.36 - 0.01)) < 1e-9
+
+
+def test_custom_coastline_rings_stay_islands():
+    sea = VECT.coastline_to_MultiPolygon(ISLETS, 44, -112, True, _alt(1800))
+    assert abs(sea.area - (1 - 2e-4)) < 1e-9
+
+
+def test_border_median_decides():
+    # a few high border samples (cliffs) do not make a sea border land
+    z = lambda way: numpy.where(numpy.arange(len(way)) < 100, 500.0, 0.0)
+    assert not VECT.border_is_land(z)
+    assert VECT.border_is_land(_alt(11))
+    assert not VECT.border_is_land(lambda way: numpy.full(len(way), numpy.nan))

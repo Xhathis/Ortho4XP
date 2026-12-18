@@ -940,9 +940,30 @@ def ensure_MultiLineString(input_geometry):
 
 
 ################################################################################
-def coastline_to_MultiPolygon(coastline, lat, lon, custom_source=False):
+# A tile whose coastline is only closed rings has a border that is all sea
+# or all land. The DEM along the border tells which: its median above this
+# (m) is land (#232: two islets of 19 and 36 m2 tagged natural=coastline
+# in Montana made +44-112 open sea around them).
+COAST_BORDER_LAND_MIN = 10.0
+COAST_BORDER_SAMPLES = 400
+
+
+def border_is_land(alt_vec):
+    """True when the DEM along the tile border (tile-local frame) says
+    land: its median is above COAST_BORDER_LAND_MIN."""
+    t = numpy.linspace(0, 4, COAST_BORDER_SAMPLES, endpoint=False)
+    pts = numpy.array([bd_point(c)[0] for c in t])
+    z = numpy.asarray(alt_vec(pts), dtype=numpy.float64)
+    z = z[numpy.isfinite(z)]
+    return bool(z.size) and float(numpy.median(z)) > COAST_BORDER_LAND_MIN
+
+
+def coastline_to_MultiPolygon(coastline, lat, lon, custom_source=False,
+                              alt_vec=None):
     # None when the coastline cannot be closed into sea polygons (the cause
-    # is logged): the tile would get no sea at all (#51).
+    # is logged): the tile would get no sea at all (#51). alt_vec (the
+    # tile's DEM, tile-local frame) decides whether a tile with closed
+    # rings only lies in open sea (#232); without it the tile is sea.
     def encode_to_next(coord, new_way, remove_coords):
         UI.vprint(3, "Computing next  coord for", coord)
         if coord in inits:
@@ -1057,6 +1078,25 @@ def coastline_to_MultiPolygon(coastline, lat, lon, custom_source=False):
                     str(x + lon),
                 )
                 return None
+    if (not bdpolys and not custom_source and alt_vec is not None
+            and border_is_land(alt_vec)):
+        # No coastline crosses the border and the border is land: rings
+        # drawn as islands lie on land (an OSM tagging error), only rings
+        # drawn as interior seas hold sea (#232).
+        if islands:
+            UI.lvprint(
+                1, "   WARNING: The coastline of tile",
+                "{:+03d}{:+04d}".format(lat, lon), "has", len(islands),
+                "closed ring(s) drawn as islands, but the tile border is",
+                "land: they are not read as sea around them (OSM data).",
+            )
+        seas = ops.unary_union(
+            [geometry.Polygon(loop).buffer(0) for loop in interior_seas]
+        )
+        land = ops.unary_union(
+            [geometry.Polygon(loop).buffer(0) for loop in islands]
+        )
+        return ensure_MultiPolygon(cut_to_tile(seas.difference(land)))
     if not bdpolys:  # and islands:
         bdpolys.append([(0, 0), (0, 1), (1, 1), (1, 0)])
     outpol = ops.unary_union(
