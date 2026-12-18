@@ -14,7 +14,9 @@ those of the GUI's batch: 1 (osm), 2 (mesh), 2.5 (mask), 3 (dsf) and the
 overlays (ovl); all by default. batch_parallel_tiles in Ortho4XP.cfg sets
 how many tiles are built at the same time.
 
-The batch ends with a summary ("Tiles built: N, failed: M"); the exit
+The batch ends with a summary ("Tiles built: N, failed: M", with
+"skipped (open sea): S, " before "failed" when a tile was open sea; the
+pattern in run_chunks.ps1 allows for it); the exit
 code is 1 if a tile failed or the batch stopped, else 0.
 """
 import argparse
