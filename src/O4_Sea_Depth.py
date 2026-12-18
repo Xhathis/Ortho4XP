@@ -70,6 +70,19 @@ GREEN_BLUE = (-15.0, -5.0)  # and green - blue (turquoise to green, not
 # blue-violet)
 COLOUR_SIGMA_M = 25.0     # its colour smoothed over this (a wider blur
 # let a grey placeholder's border pass as turquoise)
+# Shallow water whose photo is no clear water's colour (a white capture
+# strip in Anegada's reef, 2026-12-18) takes the clear photo's colour
+# around it, from this far (Gaussian sigma), not X-Plane's deep colour: a
+# navy bar in a turquoise reef. With less clear photo around than
+# FILL_SHARE it goes toward X-Plane's colour as before.
+FILL_SIGMA_M = 120.0
+FILL_SHARE = 0.2
+# Only water this light (luma: none below, all above) and grey (saturation:
+# all below, none above) is filled: pale blue and grey-green captures of
+# deep water around Anegada (luma 60-105) took the reef's colour too, a
+# halo around the island; the strip is luma 196, saturation 0.06.
+FILL_L = (140.0, 170.0)
+FILL_SAT = (0.12, 0.2)
 LUMA = numpy.array([0.299, 0.587, 0.114], numpy.float32)
 PHOTO_LAT = 40.0  # the photo test only for tiles nearer the equator
 PX_PER_DEG = 240
@@ -224,6 +237,63 @@ def photo_weights(rgb, xp, metres_per_px):
              * _smooth((col[..., 1] - col[..., 2] - GREEN_BLUE[0])
                        / (GREEN_BLUE[1] - GREEN_BLUE[0])))
     return (lighter.astype(numpy.float32), clear.astype(numpy.float32))
+
+
+def _gauss(a, sigma_px):
+    """a (n, n[, k]) float, Gaussian blur of sigma_px along both axes
+    (edges reflected), in float: _blur's 8 bits are too coarse for
+    weights."""
+    a = numpy.asarray(a, numpy.float32)
+    if sigma_px < 0.5:
+        return a
+    r = int(math.ceil(3 * sigma_px))
+    k = numpy.exp(-0.5 * (numpy.arange(-r, r + 1) / sigma_px) ** 2)
+    k = (k / k.sum()).astype(numpy.float32)
+    for axis in (0, 1):
+        r_ax = min(r, a.shape[axis] - 1)
+        pad = [(r_ax, r_ax) if i == axis else (0, 0) for i in range(a.ndim)]
+        p = numpy.pad(a, pad, mode="reflect")
+        kk = k[r - r_ax:r + r_ax + 1]
+        kk = kk / kk.sum()
+        out = numpy.zeros_like(a)
+        n = a.shape[axis]
+        for (i, kv) in enumerate(kk):
+            out += kv * numpy.take(p, numpy.arange(i, i + n), axis=axis)
+        a = out
+    return a
+
+
+def shallow_colours(rgb, xp, depth_w, lighter, clear, metres_per_px):
+    """The colour (n, n, 3) the fade goes toward: X-Plane's (xp), but
+    the clear photo's around (FILL_SIGMA_M, FILL_SHARE) where the photo is
+    light grey-white (FILL_L, FILL_SAT): a white strip, a cloud or a
+    grey placeholder over a reef. Other water keeps xp: dark or blue
+    water ETOPO calls shallow would take the reef's colour, a halo around
+    an island (+18-065)."""
+    xp = numpy.asarray(xp, numpy.float32)
+    rgb = numpy.asarray(rgb, numpy.float32)
+    keep = lighter if depth_w is None else numpy.maximum(lighter, 1 - depth_w)
+    col = _blur(rgb, COLOUR_SIGMA_M / metres_per_px)
+    (mx, mn) = (col.max(axis=-1), col.min(axis=-1))
+    sat = (mx - mn) / numpy.maximum(mx, 1.0)
+    white = (_smooth((col @ LUMA - FILL_L[0]) / (FILL_L[1] - FILL_L[0]))
+             * (1 - _smooth((sat - FILL_SAT[0])
+                            / (FILL_SAT[1] - FILL_SAT[0]))))
+    unclear = keep * white * (1 - clear)
+    if not (unclear > 0.01).any():
+        return xp
+    good = keep * clear
+    sigma = FILL_SIGMA_M / metres_per_px
+    den = _gauss(good, sigma)
+    num = _gauss(rgb * good[..., None], sigma)
+    fill = num / numpy.maximum(den, 1e-6)[..., None]
+    conf = _smooth(den / FILL_SHARE)[..., None]
+    target = conf * fill + (1 - conf) * xp
+    # s = 1 - keep * clear (shallow_weights): the share of it that is the
+    # photo's own unclear water goes toward target, the rest toward xp
+    s = 1 - keep * clear
+    u = numpy.clip(unclear / numpy.maximum(s, 1e-6), 0, 1)[..., None]
+    return (u * target + (1 - u) * xp).astype(numpy.float32)
 
 
 def shallow_weights(depth_w, lighter, clear):
