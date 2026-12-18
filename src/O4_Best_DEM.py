@@ -211,11 +211,17 @@ def _read_kartverket(lat, lon, bounds, nx, ny, view, session):
                 files.append(f)
         vrt = gdal.BuildVRT("", files)
         a = _warp(vrt, bounds, nx, ny, "average")
+        # The same without the 0s: on land a 0 is no data, and a cell on
+        # the edge of NHM's coverage averaged with them came out at a
+        # fraction of the height (#230: 520 m / 6 on a lake of +66+015, a
+        # one-cell seam the mesh followed 430 m down)
+        a_land = _warp(vrt, bounds, nx, ny, "average", 0)
         vrt = None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # 0 m where the HGT has land: outside Norway, not sea
-    a[(numpy.abs(a) < 0.01) & (numpy.nan_to_num(view) > SEA_MAX + 2)] = numpy.nan
+    land = numpy.nan_to_num(view) > SEA_MAX + 2
+    a[land] = a_land[land]
     return a
 
 

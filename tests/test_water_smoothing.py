@@ -52,3 +52,17 @@ def test_flat_lake_stays_flat_and_no_water():
     MESH.smooth_water_altitudes(w, set(), 10)
     MESH.smooth_water_altitudes(w, TRIS, 0)
     assert (w[2::6] == Z).all()
+
+
+def test_smoothing_keeps_water_near_its_dem():
+    # #230: a long chain of water triangles from 520 m down to 0 m; sweeps
+    # spread along it, no vertex may end more than the limit from its DEM
+    n = 40
+    a = numpy.zeros(6 * n)
+    a[2::6] = numpy.where(numpy.arange(n) < 20, 520.0, 0.0)
+    tris = {(i, i + 1, i + 2) for i in range(n - 2)}
+    z_dem = MESH.smooth_water_altitudes(a, tris, 10)
+    assert list(z_dem[:2]) == [520.0, 520.0]
+    shift = numpy.abs(a[2::6] - z_dem)
+    assert shift.max() <= MESH.WATER_SMOOTH_MAX_SHIFT + 1e-9
+    assert shift.max() > 9.0   # it did smooth

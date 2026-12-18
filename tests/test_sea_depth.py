@@ -287,3 +287,27 @@ def test_corrupt_etopo_file_is_made_again(clean, monkeypatch):
         f.write(b"not a tiff")
     assert DEPTH._grid(25, -78) is None
     assert not os.path.isfile(path)
+
+
+def test_unclear_strip_in_a_reef_takes_the_reef_colour():
+    """A white capture strip in Anegada's turquoise reef (2026-12-18) went
+    to X-Plane's deep navy: it takes the clear photo's colour around."""
+    n = 64
+    rgb = numpy.full((n, n, 3), COLOURS["turquoise bank"], numpy.float32)
+    rgb[:, 28:36] = (235, 235, 235)
+    xp = numpy.full((n, n, 3), XP_DEEP, numpy.float32)
+    (lighter, clear) = DEPTH.photo_weights(rgb, xp, 10.0)
+    assert clear[32, 32] < 0.1 and lighter[32, 32] > 0.9
+    out = DEPTH.shallow_colours(rgb, xp, None, lighter, clear, 10.0)
+    assert numpy.allclose(out[32, 32], COLOURS["turquoise bank"], atol=3)
+    # open sea: no clear photo around, X-Plane's colour as before
+    rgb[:] = COLOURS["grey placeholder"]
+    (lighter, clear) = DEPTH.photo_weights(rgb, xp, 10.0)
+    out = DEPTH.shallow_colours(rgb, xp, None, lighter, clear, 10.0)
+    assert numpy.allclose(out, XP_DEEP, atol=0.5)
+    # deep water (no bottom seen, ETOPO deep) keeps X-Plane's colour
+    deep = numpy.full((n, n, 3), COLOURS["deep photo"], numpy.float32)
+    (lighter, clear) = DEPTH.photo_weights(deep, xp, 10.0)
+    out = DEPTH.shallow_colours(deep, xp, numpy.ones((n, n)), lighter,
+                                clear, 10.0)
+    assert numpy.allclose(out, XP_DEEP, atol=0.5)

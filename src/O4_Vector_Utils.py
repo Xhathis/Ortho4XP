@@ -1661,6 +1661,12 @@ def grid_points_inside(polygon, step):
 # Below this spread (m, 5th to 95th percentile) a part is flat.
 LAKE_FLAT_SPREAD = 1.0
 LAKE_MIN_SAMPLES = 8
+# Lidar DEMs (Kartverket, USGS) flatten a lake to one value but keep some
+# shore and island cells inside the polygon: a part is flat too when this
+# share of its samples lies within LAKE_FLAT_SPREAD / 2 of the median
+# (#230: a 13 km2 lake of +66+015, 520 m in most cells but 13 m from 5th
+# to 95th percentile, was left to smoothing, which drew it 90 m down).
+LAKE_FLAT_SHARE = 0.6
 # A part flat at 0 m is left to smoothing: it is the DEM's no-data filled
 # with zeros (lakes in Greenland lie at 20 m there), or water at sea level,
 # which smoothing keeps near 0 anyway.
@@ -1693,7 +1699,11 @@ def lake_levels(polygons, dem, area_limit):
                     continue
                 z = numpy.asarray(dem.alt_vec(points), dtype=numpy.float64)
                 (low, level, high) = numpy.percentile(z, (5, 50, 95))
-                if high - low > LAKE_FLAT_SPREAD or abs(level) < LAKE_MIN_LEVEL:
+                flat = (high - low <= LAKE_FLAT_SPREAD
+                        or numpy.mean(numpy.abs(z - level)
+                                      <= LAKE_FLAT_SPREAD / 2)
+                        >= LAKE_FLAT_SHARE)
+                if not flat or abs(level) < LAKE_MIN_LEVEL:
                     continue
                 region = part.buffer(1.5 * margin).intersection(polygon)
                 for piece in ensure_MultiPolygon(region).geoms:

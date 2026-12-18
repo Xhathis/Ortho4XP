@@ -270,13 +270,21 @@ def shore_fade(tile, til_x, til_y, zoomlevel, n=GRID):
 
 def with_depth(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
                image=None, xp=None):
+    return with_depth_colours(w, tile_lat, tile_lon, til_x, til_y,
+                              zoomlevel, n, image, xp)[0]
+
+
+def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
+                       image=None, xp=None):
     """w (n x n fade weights, or None) where the sea is shallow enough to
     show its bottom also keeps the photo's colour (#187): the smaller of
     the two weights; None if both are None. Shallow by ETOPO or by the
     photo (image, with X-Plane's colours xp on the n x n grid), where the
-    photo's colour is a clear water's (O4_Sea_Depth)."""
+    photo's colour is a clear water's (O4_Sea_Depth). Returns (weights,
+    the colours to fade toward: xp, but the clear photo's around on
+    shallows whose own photo is not clear, DEPTH.shallow_colours)."""
     if not DEPTH.sea_depth_fade:
-        return w
+        return (w, xp)
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
     d = DEPTH.depth_weights(tile_lat, tile_lon, lat, lon)
     if image is None or xp is None:
@@ -284,15 +292,16 @@ def with_depth(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
     else:
         small = numpy.asarray(image.convert("RGB").resize(
             (n, n), Image.Resampling.BOX), dtype=numpy.float32)
-        (lighter, clear) = DEPTH.photo_weights(
-            small, xp, _metres_per_cell(til_x, til_y, zoomlevel, n))
+        m_cell = _metres_per_cell(til_x, til_y, zoomlevel, n)
+        (lighter, clear) = DEPTH.photo_weights(small, xp, m_cell)
         if not DEPTH.photo_trusted(tile_lat):
             # ETOPO alone says shallow there; the clear-water test stays
             lighter = numpy.zeros_like(lighter)
         s = DEPTH.shallow_weights(d, lighter, clear)
+        xp = DEPTH.shallow_colours(small, xp, d, lighter, clear, m_cell)
     if s is None:
-        return w
-    return s if w is None else numpy.minimum(w, s)
+        return (w, xp)
+    return (s if w is None else numpy.minimum(w, s), xp)
 
 
 def _metres_per_cell(til_x, til_y, zoomlevel, n):
@@ -388,8 +397,8 @@ def blend_water_colour(image, mask, tile_lat, tile_lon, til_x, til_y,
         w = fade_weights(mask_arr, metres_per_px, n)
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
     xp = map_colours(wmap, tile_lat, tile_lon, lat, lon)
-    w = with_depth(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
-                   image, xp)
+    (w, xp) = with_depth_colours(w, tile_lat, tile_lon, til_x, til_y,
+                                 zoomlevel, n, image, xp)
     if w is None or not w.any():
         return image
     # Both at full size: the colours and the fade vary over tens of metres
