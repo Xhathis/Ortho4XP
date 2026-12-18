@@ -153,3 +153,32 @@ def test_refetch_needs_a_valid_date():
         refetch.parse(["l.txt"])
     with pytest.raises(SystemExit):
         refetch.parse(["l.txt", "--before", "16.12.2026"])
+
+
+@pytest.mark.parametrize("not_built, built, failed", [
+    ([], 3, 0),
+    ([("+55+012", "1 (vector data)")], 2, 1),
+    ([("+02+000", "sea only")], 2, 0),
+    ([("+02+000", "sea only"), ("+03+000", "1 (vector data)")], 1, 1),
+])
+def test_run_chunks_reads_the_batch_summary(
+    monkeypatch, not_built, built, failed
+):
+    # run_chunks.ps1 finds the summary line with this pattern; an open-sea
+    # tile adds a field to that line, which stopped every chunk run that
+    # held one ("batch did not end normally").
+    import re
+    import O4_Tile_Utils as TILE
+    import O4_UI_Utils as UI
+    with open(os.path.join(TOOLS, "run_chunks.ps1")) as f:
+        pattern = re.search(
+            r"-Pattern '(Tiles built:[^']*)'", f.read()).group(1)
+    lines = []
+    monkeypatch.setattr(
+        UI, "lvprint", lambda level, *a: lines.append(" ".join(map(str, a))))
+    assert TILE.SEA_SKIPPED == "sea only"
+    TILE._batch_summary(0, 3, not_built)
+    found = [m for m in map(re.compile(pattern).search, lines) if m]
+    assert len(found) == 1
+    assert (int(found[0].group(1)), int(found[0].group(2))) == (
+        built, failed)

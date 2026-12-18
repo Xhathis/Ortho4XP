@@ -466,6 +466,7 @@ def test_batch_prepares_once_and_workers_skip(fake_files, gf, monkeypatch):
 
         def read_from_config(self, use_global=False):
             self.road_level = 1
+            return 1
 
     def sequential(tile, tiles, flags):
         seen["prepared"] = GEOFABRIK.batch_prepared
@@ -491,7 +492,7 @@ def test_batch_stop_while_preparing(fake_files, gf, monkeypatch):
         custom_build_dir = ""
 
         def read_from_config(self, use_global=False):
-            pass
+            return 1
 
     monkeypatch.setattr(TILE, "_build_tile_list_sequential",
                         lambda *a: pytest.fail("batch must not start"))

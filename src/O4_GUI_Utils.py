@@ -20,6 +20,7 @@ from tkinter import (
     CENTER,
     HORIZONTAL,
     filedialog,
+    messagebox,
 )
 import tkinter.ttk as ttk
 from PIL import Image, ImageTk
@@ -825,6 +826,18 @@ class Ortho4XP_GUI(tk.Tk):
 
     def exit_prg(self) -> None:
         """Close the Ortho4XP application."""
+        if UI.is_working:
+            # The build thread is no daemon: closing the window left it
+            # (and a parallel batch's workers) running unseen (#225). Ask,
+            # then stop it as the Stop button does; the process ends once
+            # the step sees the flags.
+            if not messagebox.askokcancel(
+                "Ortho4XP",
+                "A build is running. Stop it and quit?",
+                parent=self,
+            ):
+                return
+            self.set_red_flag()
         if (
             self.config_window is not None
             and self.config_window.winfo_exists()
@@ -2103,19 +2116,39 @@ class Ortho4XP_Earth_Preview(tk.Toplevel):
         if not self.dico_tiles_todo:
             UI.vprint(1, "Unable to erase cached data: No tiles selected.")
             return
+        if UI.is_working:
+            # A running batch would lose the files it is building (#227).
+            UI.vprint(1, "Unable to erase data while a build is running.")
+            return
         list_lat_lon = sorted(self.dico_tiles_todo.keys())
+        tiles_too = not self.grouped and (
+            self.v_["Tile (whole)"].get() or self.v_["Tile (textures)"].get()
+        )
+        if tiles_too and not messagebox.askokcancel(
+            "Ortho4XP",
+            f"Delete built tile data of {len(list_lat_lon)} tile(s)? "
+            "This cannot be undone.",
+            parent=self,
+        ):
+            return
+        # Each kind's result used to replace the one before, so "No cached
+        # data found" followed a deletion whenever the last kind ticked had
+        # nothing (#227).
         data_deleted = False
         for lat, lon in list_lat_lon:
             if self.v_["OSM data"].get():
-                data_deleted = self.delete_osm_data(lat, lon)
+                data_deleted = self.delete_osm_data(lat, lon) or data_deleted
             if self.v_["Mask data"].get():
-                data_deleted = self.delete_mask_data(lat, lon)
+                data_deleted = self.delete_mask_data(lat, lon) or data_deleted
             if self.v_["Jpeg imagery"].get():
-                data_deleted = self.delete_jpeg_imagery(lat, lon)
+                data_deleted = (self.delete_jpeg_imagery(lat, lon)
+                                or data_deleted)
             if self.v_["Tile (whole)"].get() and not self.grouped:
-                data_deleted = self.delete_tile_whole(lat, lon)
+                data_deleted = (self.delete_tile_whole(lat, lon)
+                                or data_deleted)
             if self.v_["Tile (textures)"].get() and not self.grouped:
-                data_deleted = self.delete_tile_textures(lat, lon)
+                data_deleted = (self.delete_tile_textures(lat, lon)
+                                or data_deleted)
         if data_deleted:
             UI.vprint(1, "Selected cached data removed.")
         else:

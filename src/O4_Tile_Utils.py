@@ -280,6 +280,9 @@ def build_tile(tile, white_retry_follows=False):
         _remove_stale_temp_files(os.path.join(tile.build_dir, "textures"))
         # A tile config written with write_text_atomic (#111).
         _remove_stale_temp_files(tile.build_dir)
+        # The converter's images (#219), unique names that no later run
+        # overwrites, left when a parallel batch's Stop kills a worker.
+        _remove_stale_temp_files(FNAMES.resource_path("tmp"))
         if UI.cleaning_level > 1 and not tile.grouped:
             for f in os.listdir(os.path.join(tile.build_dir, "textures")):
                 if f[-4:] != ".png":
@@ -684,6 +687,26 @@ def build_tile_retrying_white(tile):
     return ok
 
 ################################################################################
+def _valid_tiles(list_lat_lon):
+    """The batch's tiles once each, in their order (#222).
+
+    A tile listed twice was built twice, and at the same time by two
+    workers of a parallel batch, both writing its folder. A line that is
+    no tile (+95+200) is reported and left out.
+    """
+    tiles = []
+    for (lat, lon) in list_lat_lon:
+        (lat, lon) = (int(lat), int(lon))
+        if not (-90 <= lat < 90 and -180 <= lon < 180):
+            UI.lvprint(0, f"WARNING: ({lat}, {lon}) is not a tile, skipped.")
+        elif (lat, lon) in tiles:
+            UI.lvprint(1, "Tile", FNAMES.short_latlon(lat, lon),
+                       "is listed twice in the batch: built once.")
+        else:
+            tiles.append((lat, lon))
+    return tiles
+
+
 def build_tile_list(
     tile, list_lat_lon, do_osm, do_mesh, do_mask, do_dsf, do_ovl, override_cfg
 ):
@@ -691,6 +714,10 @@ def build_tile_list(
         return 0
     UI.red_flag = 0
     UI.stop_requested = False
+    list_lat_lon = _valid_tiles(list_lat_lon)
+    if not list_lat_lon:
+        UI.lvprint(0, "ERROR: no tile to build in the batch list.")
+        return 0
     flags = (do_osm, do_mesh, do_mask, do_dsf, do_ovl, override_cfg)
     global keep_mesh_after_step3
     keep_mesh_after_step3 = True
@@ -765,6 +792,13 @@ def _build_tile_list_sequential(tile, list_lat_lon, flags):
         igate = _imagery_gate(probe_tile, steps)
         pending = list(todo)
         while pending:
+            if UI.stop_requested:
+                # Stop pressed while a tile's last step ended (#223): that
+                # tile returned success, and the steps of the next one
+                # clear red_flag when they start.
+                UI.lvprint(0, "Batch stopped.")
+                UI.exit_message_and_bottom_line()
+                return 0
             for g in (gate, igate):
                 if g:
                     g.poll(pending)
@@ -1441,13 +1475,23 @@ def _build_one_tile_steps(
     do_osm, do_mesh, do_mask, do_dsf, do_ovl, override_cfg
 ):
     """The steps of _build_one_tile; current[0] names the running step."""
+    # Each tile starts from the batch's settings (#221). A sequential batch
+    # passes the same object for every tile, and read_from_config sets only
+    # the keys the file has: Ortho4XP.cfg has no default_website,
+    # default_zl or zone_list, so a tile without a config of its own was
+    # built (and its config written) with the previous tile's provider,
+    # zoom level and zones.
+    tile = copy.copy(tile)
+    if hasattr(tile, "zone_list"):
+        # A legacy "zone_list.append" line appends to the list in place.
+        tile.zone_list = list(tile.zone_list)
     (tile.lat, tile.lon) = (lat, lon)
     tile.build_dir = FNAMES.build_dir(tile.lat, tile.lon, tile.custom_build_dir)
     tile.dem = None
-    if override_cfg:
-        tile.read_from_config(use_global=True)
-    else:
-        tile.read_from_config()
+    if not tile.read_from_config(use_global=bool(override_cfg)):
+        # Neither the tile's config nor Ortho4XP.cfg could be read: the
+        # tile would be built with whatever settings came before.
+        return current[0]
     if do_osm or do_mesh or do_dsf:
         tile.make_dirs()
     # A step failed if it returned 0 or raised red_flag; not every error
@@ -1696,6 +1740,9 @@ def _build_tile_list_parallel(tile, list_lat_lon, flags):
     # own config takes them from there. Workers are new processes that
     # only read Ortho4XP.cfg, where they are not stored: hand them over.
     context_file = os.path.join(FNAMES.Tmp_dir, "batch_context.json")
+    # tmp/ is not in git and only Ortho4XP.py's start-up made it:
+    # tools/batch_run.py on a fresh checkout failed here (#224).
+    os.makedirs(FNAMES.Tmp_dir, exist_ok=True)
     with open(context_file, "w", encoding="utf-8") as f:
         json.dump(
             {
@@ -1817,124 +1864,133 @@ def _run_batch_phases(
         if ok and len(phases) > 1:
             queues[1].append((lat, lon))
 
-    while any(queues) or running:
-        if gate:
-            gate.poll(queues[0])
-        if img_phase is not None:
-            igate.poll(queues[img_phase])
-        for p in range(len(phases)):
-            while queues[p] and not UI.stop_requested and sum(
-                    1 for info in running.values() if info[0] == p
-            ) < nbr_slots:
-                i = next_tile(p)
-                if i is None:
-                    break  # held back (Overpass, retry wait, neighbours)
-                (lat, lon) = queues[p].pop(i)
-                if gate and p == 0:
-                    needed[(lat, lon)] = gate.needs_overpass(lat, lon)
-                started[p] += 1
-                coords = FNAMES.short_latlon(lat, lon)
-                log_path = os.path.join(FNAMES.Tmp_dir, f"batch_{coords}.log")
-                log_file = open(log_path, "w", encoding="utf-8")
-                try:
-                    proc = subprocess.Popen(
-                        launcher + ["--batch-worker", str(lat), str(lon),
-                                    flag_strings[p],
-                                    tile.custom_build_dir or "",
-                                    context_file],
-                        stdout=log_file, stderr=subprocess.STDOUT,
-                        cwd=os.path.dirname(script), env=env,
-                        creationflags=creationflags,
+    try:
+        while any(queues) or running:
+            if gate:
+                gate.poll(queues[0])
+            if img_phase is not None:
+                igate.poll(queues[img_phase])
+            for p in range(len(phases)):
+                while queues[p] and not UI.stop_requested and sum(
+                        1 for info in running.values() if info[0] == p
+                ) < nbr_slots:
+                    i = next_tile(p)
+                    if i is None:
+                        break  # held back (Overpass, retry wait, neighbours)
+                    (lat, lon) = queues[p].pop(i)
+                    if gate and p == 0:
+                        needed[(lat, lon)] = gate.needs_overpass(lat, lon)
+                    started[p] += 1
+                    coords = FNAMES.short_latlon(lat, lon)
+                    log_path = os.path.join(FNAMES.Tmp_dir, f"batch_{coords}.log")
+                    log_file = open(log_path, "w", encoding="utf-8")
+                    try:
+                        proc = subprocess.Popen(
+                            launcher + ["--batch-worker", str(lat), str(lon),
+                                        flag_strings[p],
+                                        tile.custom_build_dir or "",
+                                        context_file],
+                            stdout=log_file, stderr=subprocess.STDOUT,
+                            cwd=os.path.dirname(script), env=env,
+                            creationflags=creationflags,
+                        )
+                    except BaseException:
+                        log_file.close()
+                        raise
+                    running[proc] = (p, lat, lon, coords, log_path, log_file,
+                                     time.time())
+                    n_running = sum(1 for info in running.values()
+                                    if info[0] == p)
+                    UI.vprint(
+                        0, f"Tile {coords} started"
+                        + (f" ({phases[p][0]})" if len(phases) > 1 else "")
+                        + f" ({started[p]}/{len(list_lat_lon)}, {n_running} "
+                        f"running), output in {log_path}",
                     )
-                except BaseException:
-                    log_file.close()
-                    raise
-                running[proc] = (p, lat, lon, coords, log_path, log_file,
-                                 time.time())
-                n_running = sum(1 for info in running.values()
-                                if info[0] == p)
-                UI.vprint(
-                    0, f"Tile {coords} started"
-                    + (f" ({phases[p][0]})" if len(phases) > 1 else "")
-                    + f" ({started[p]}/{len(list_lat_lon)}, {n_running} "
-                    f"running), output in {log_path}",
+            if UI.stop_requested:
+                for (proc, info) in running.items():
+                    _kill_process_tree(proc)
+                    info[5].close()
+                UI.lvprint(
+                    0, "Batch stopped:", len(running), "running tile(s)",
+                    "interrupted,", sum(len(q) for q in queues),
+                    "waiting to start.",
                 )
-        if UI.stop_requested:
-            for (proc, info) in running.items():
-                _kill_process_tree(proc)
-                info[5].close()
-            UI.lvprint(
-                0, "Batch stopped:", len(running), "running tile(s)",
-                "interrupted,", sum(len(q) for q in queues),
-                "waiting to start.",
-            )
-            UI.exit_message_and_bottom_line()
-            return None
-        for proc in list(running):
-            code = proc.poll()
-            if code is None:
-                continue
-            (p, lat, lon, coords, log_path, log_file, start) = running.pop(proc)
-            log_file.close()
-            last_phase = phases[p][2]
-            if p == 0 and needed.get((lat, lon)) and (
-                    code in (0, SEA_EXIT_CODE)
-                    or 11 <= code < 10 + len(BATCH_STEPS)):
-                gate.answered()  # it got through step 1
-            if p == img_phase and code in (0, 10 + 4):
-                igate.answered(lat, lon)  # it got through step 3
-            if code == 0:
-                UI.vprint(
-                    0, f"Tile {coords}", "built" if last_phase else "done",
-                    "in", UI.nicer_timer(time.time() - start),
-                )
-                if last_phase:
+                UI.exit_message_and_bottom_line()
+                return None
+            for proc in list(running):
+                code = proc.poll()
+                if code is None:
+                    continue
+                (p, lat, lon, coords, log_path, log_file, start) = running.pop(proc)
+                log_file.close()
+                last_phase = phases[p][2]
+                if p == 0 and needed.get((lat, lon)) and (
+                        code in (0, SEA_EXIT_CODE)
+                        or 11 <= code < 10 + len(BATCH_STEPS)):
+                    gate.answered()  # it got through step 1
+                if p == img_phase and code in (0, 10 + 4):
+                    igate.answered(lat, lon)  # it got through step 3
+                if code == 0:
+                    UI.vprint(
+                        0, f"Tile {coords}", "built" if last_phase else "done",
+                        "in", UI.nicer_timer(time.time() - start),
+                    )
+                    if last_phase:
+                        _remove_from_todo_map(lat, lon)
+                        if built is not None:
+                            built.append((lat, lon))
+                    if p == 0:
+                        end_phase1(lat, lon, True)
+                    try:
+                        os.remove(log_path)  # keep tmp clean; errors keep it
+                    except OSError:
+                        pass
+                    continue
+                if code == SEA_EXIT_CODE:
+                    UI.vprint(0, f"Tile {coords} is open sea, nothing to build.")
                     _remove_from_todo_map(lat, lon)
-                    if built is not None:
-                        built.append((lat, lon))
-                if p == 0:
-                    end_phase1(lat, lon, True)
-                try:
-                    os.remove(log_path)  # keep tmp clean; errors keep it
-                except OSError:
-                    pass
-                continue
-            if code == SEA_EXIT_CODE:
-                UI.vprint(0, f"Tile {coords} is open sea, nothing to build.")
-                _remove_from_todo_map(lat, lon)
-                failed_tiles.append((coords, SEA_SKIPPED))
+                    failed_tiles.append((coords, SEA_SKIPPED))
+                    if p == 0:
+                        end_phase1(lat, lon, False)
+                    try:
+                        os.remove(log_path)
+                    except OSError:
+                        pass
+                    continue
+                if (p == 0 and code == OVERPASS_EXIT_CODE and gate
+                        and gate.failed(lat, lon)):
+                    queues[0].append((lat, lon))
+                    continue
+                if (p == img_phase and code == IMAGERY_EXIT_CODE
+                        and igate.failed(lat, lon)):
+                    queues[p].append((lat, lon))
+                    continue
+                if code == OVERPASS_EXIT_CODE:
+                    step = BATCH_STEPS[0]
+                elif code == IMAGERY_EXIT_CODE:
+                    step = BATCH_STEPS[3]
+                elif 10 <= code < 10 + len(BATCH_STEPS):
+                    step = BATCH_STEPS[code - 10]
+                else:
+                    step = f"? (worker exit code {code})"
+                UI.lvprint(
+                    0, "ERROR: Tile", coords, "failed in step", step,
+                    "- skipped, see", log_path,
+                )
+                failed_tiles.append((coords, step))
                 if p == 0:
                     end_phase1(lat, lon, False)
-                try:
-                    os.remove(log_path)
-                except OSError:
-                    pass
-                continue
-            if (p == 0 and code == OVERPASS_EXIT_CODE and gate
-                    and gate.failed(lat, lon)):
-                queues[0].append((lat, lon))
-                continue
-            if (p == img_phase and code == IMAGERY_EXIT_CODE
-                    and igate.failed(lat, lon)):
-                queues[p].append((lat, lon))
-                continue
-            if code == OVERPASS_EXIT_CODE:
-                step = BATCH_STEPS[0]
-            elif code == IMAGERY_EXIT_CODE:
-                step = BATCH_STEPS[3]
-            elif 10 <= code < 10 + len(BATCH_STEPS):
-                step = BATCH_STEPS[code - 10]
-            else:
-                step = f"? (worker exit code {code})"
-            UI.lvprint(
-                0, "ERROR: Tile", coords, "failed in step", step,
-                "- skipped, see", log_path,
-            )
-            failed_tiles.append((coords, step))
-            if p == 0:
-                end_phase1(lat, lon, False)
-        time.sleep(0.5)
-    return failed_tiles
+            time.sleep(0.5)
+        return failed_tiles
+    except BaseException:
+        # An error here (no log file on a full disk, Popen refused by
+        # antivirus, a bug) left the running workers building on their
+        # own, with their log files open (#224).
+        for (proc, info) in running.items():
+            _kill_process_tree(proc)
+            info[5].close()
+        raise
 
 ################################################################################
 def remove_unwanted_textures(tile):

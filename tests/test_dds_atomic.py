@@ -122,3 +122,39 @@ def test_stale_config_temps_in_the_program_folder(tmp_path):
         ".last_gui_params.txt", ".tmp1_4_.last_batch_tiles.txt",
         ".tmp1_5_other.txt"]
     FNAMES.remove_stale_temp_files(str(tmp_path / "missing"))  # no error
+
+
+def test_processed_image_has_a_name_of_its_own(setup, monkeypatch):
+    # #219/#220: neighbouring tiles of a parallel batch convert border
+    # textures of the same name; the processed image handed to nvcompress
+    # was tmp/<texture>.png for all of them. Now one per process and
+    # thread, TGA for nvcompress, and gone afterwards.
+    import sys
+    import threading
+    tile, target = setup
+    os.makedirs(FNAMES.resource_path("tmp"), exist_ok=True)
+    monkeypatch.setitem(IMG.providers_dict, "TST",
+                        {"code": "TST", "color_filters": "test"})
+    monkeypatch.setattr(IMG, "color_transform", lambda im, f: im)
+    seen = []
+
+    def call(cmd, **kwargs):
+        src = cmd[-2]
+        seen.append((os.path.basename(src), Image.open(src).size))
+        with open(cmd[-1], "wb") as f:
+            f.write(b"DDS")
+        return 0
+
+    monkeypatch.setattr(IMG.subprocess, "call", call)
+    IMG.convert_texture(tile, *ATTRS)
+    worker = threading.Thread(target=IMG.convert_texture, args=(tile, *ATTRS))
+    worker.start()
+    worker.join()
+    names = [name for (name, size) in seen]
+    assert [size for (name, size) in seen] == [(64, 64), (64, 64)]
+    assert len(set(names)) == 2
+    for name in names:
+        assert name.startswith(f".tmp{os.getpid()}_")
+        assert name.endswith(".tga" if "dar" not in sys.platform else ".png")
+    assert os.listdir(FNAMES.resource_path("tmp")) == []
+    assert Path(target).read_bytes() == b"DDS"

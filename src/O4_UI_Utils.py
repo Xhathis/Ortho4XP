@@ -50,8 +50,17 @@ def safe_console_streams():
 
 ################################################################################
 def progress_bar(nbr, percentage, message=None):
+    """Show a progress value in the GUI; safe from any thread (#225).
+
+    The steps call this from their worker threads. Setting the Tk variable
+    there raised "main thread is not in main loop" once the window was
+    closed, and in the texture download that left the "pending" count up:
+    the build thread waited for good and python kept running with no
+    window. The value now goes on the queue the GUI drains in its own
+    thread (Ortho4XP_GUI.pgrb_update), as console output already did.
+    """
     if gui:
-        gui.pgrbv[nbr].set(percentage)
+        gui.pgrb_queue.put((nbr, percentage))
 
 
 ################################################################################

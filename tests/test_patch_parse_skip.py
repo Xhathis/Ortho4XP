@@ -59,3 +59,15 @@ def test_truncated_patch_is_skipped_entirely(setup):
     assert "INTERP_ALT" not in vector_map.seeds
     # update_dicosm logs its own line first ("no ending </OSM> tag").
     assert "WARNING" in logged[-1] and "cut.patch.osm" in logged[-1]
+
+
+def test_binary_file_beside_obj8_objects_is_skipped(setup):
+    # #226: a texture or Thumbs.db in an OBJ8 folder was read as text; a
+    # byte the locale encoding lacks (0x81 in cp1252 and UTF-8) raised
+    # UnicodeDecodeError and failed step 1.
+    folder, tile, logged = setup
+    (folder / "objects").mkdir()
+    (folder / "objects" / "Thumbs.db").write_bytes(b"\x81\x8d\x8f\x90" * 4096)
+    vector_map = VECT.Vector_Map()
+    (area, names) = VMAP.include_patches(vector_map, tile)
+    assert names == ["objects"]

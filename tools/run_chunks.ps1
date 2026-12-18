@@ -57,7 +57,7 @@ foreach ($list in $Lists) {
     }
     $null = Run @('-u', "`"$PSScriptRoot\batch_run.py`"", "`"$list`"", '--provider', $Provider, '--zl', $Zl) "$base.batch.log"
     $ended = Select-String -Path "$base.batch.log" -Pattern 'build_tile_list returned' -Quiet
-    $res = Select-String -Path "$base.batch.log" -Pattern 'Tiles built: (\d+), failed: (\d+)' | Select-Object -Last 1
+    $res = Select-String -Path "$base.batch.log" -Pattern 'Tiles built: (\d+), (?:skipped \(open sea\): \d+, )?failed: (\d+)' | Select-Object -Last 1
     if (-not $ended -or -not $res) { Say "  batch did not end normally, see $base.batch.log: STOP"; exit 1 }
     $failed = [int]$res.Matches[0].Groups[2].Value
     Say "  batch: $($res.Line.Trim())"
