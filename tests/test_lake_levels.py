@@ -112,3 +112,29 @@ def test_level_lakes_does_not_raise_an_outflow():
     n = MESH.level_lakes(vertices, {(0, 1, 2)}, [(53.0, box(0, 0, 1, 1))], 1e-6)
     assert n == 2
     assert list(vertices[2::6]) == [53.0, 53.0, 30.0]
+
+
+def test_lidar_lake_with_shore_cells_inside_is_flat():
+    # #230: most samples at the hydro-flattened 520 m, a third at shore and
+    # island cells up to 13 m off: p5-p95 > 1 m, yet a lake
+    lake = box(0.5, 0.5, 0.52, 0.52)
+
+    def f(x, y):
+        out = numpy.full(len(x), 520.0)
+        out[x < 0.5065] = 508.0 + 1000 * (x[x < 0.5065] - 0.5)
+        return out
+
+    [(level, _)] = VECT.lake_levels([lake], FakeDem(f), 0)
+    assert level == 520.0
+
+
+def test_level_lakes_raises_a_vertex_smoothing_drew_down():
+    # #230: DEM 520 m, smoothing left it at 463 m; the outflow's DEM is low
+    vertices = numpy.zeros(12)
+    for (i, z) in enumerate((463.0, 430.0)):
+        vertices[6 * i: 6 * i + 3] = (0.5, 0.5, z)
+    z_dem = numpy.array([520.0, 431.0])
+    n = MESH.level_lakes(vertices, {(0, 1, 1)}, [(520.0, box(0, 0, 1, 1))],
+                         1e-6, z_dem=z_dem)
+    assert n == 1
+    assert list(vertices[2::6]) == [520.0, 430.0]
