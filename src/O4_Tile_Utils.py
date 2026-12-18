@@ -1444,13 +1444,23 @@ def _build_one_tile_steps(
     do_osm, do_mesh, do_mask, do_dsf, do_ovl, override_cfg
 ):
     """The steps of _build_one_tile; current[0] names the running step."""
+    # Each tile starts from the batch's settings (#221). A sequential batch
+    # passes the same object for every tile, and read_from_config sets only
+    # the keys the file has: Ortho4XP.cfg has no default_website,
+    # default_zl or zone_list, so a tile without a config of its own was
+    # built (and its config written) with the previous tile's provider,
+    # zoom level and zones.
+    tile = copy.copy(tile)
+    if hasattr(tile, "zone_list"):
+        # A legacy "zone_list.append" line appends to the list in place.
+        tile.zone_list = list(tile.zone_list)
     (tile.lat, tile.lon) = (lat, lon)
     tile.build_dir = FNAMES.build_dir(tile.lat, tile.lon, tile.custom_build_dir)
     tile.dem = None
-    if override_cfg:
-        tile.read_from_config(use_global=True)
-    else:
-        tile.read_from_config()
+    if not tile.read_from_config(use_global=bool(override_cfg)):
+        # Neither the tile's config nor Ortho4XP.cfg could be read: the
+        # tile would be built with whatever settings came before.
+        return current[0]
     if do_osm or do_mesh or do_dsf:
         tile.make_dirs()
     # A step failed if it returned 0 or raised red_flag; not every error

@@ -161,7 +161,7 @@ def test_step1_resets_flag(lines, monkeypatch):
 
     class T(FakeTile):
         def read_from_config(self, use_global=False):
-            pass
+            return 1
 
         def make_dirs(self):
             pass
