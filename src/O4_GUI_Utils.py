@@ -20,6 +20,7 @@ from tkinter import (
     CENTER,
     HORIZONTAL,
     filedialog,
+    messagebox,
 )
 import tkinter.ttk as ttk
 from PIL import Image, ImageTk
@@ -825,6 +826,18 @@ class Ortho4XP_GUI(tk.Tk):
 
     def exit_prg(self) -> None:
         """Close the Ortho4XP application."""
+        if UI.is_working:
+            # The build thread is no daemon: closing the window left it
+            # (and a parallel batch's workers) running unseen (#225). Ask,
+            # then stop it as the Stop button does; the process ends once
+            # the step sees the flags.
+            if not messagebox.askokcancel(
+                "Ortho4XP",
+                "A build is running. Stop it and quit?",
+                parent=self,
+            ):
+                return
+            self.set_red_flag()
         if (
             self.config_window is not None
             and self.config_window.winfo_exists()
