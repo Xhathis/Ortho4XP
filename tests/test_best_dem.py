@@ -186,6 +186,9 @@ def test_kartverket_zero_on_land_is_no_data(monkeypatch):
     assert a[50, 10] == pytest.approx(400)
     assert numpy.isnan(a[50, 70])
     assert a[50, -2] == 0
+    # #230: the cells on the coverage edge average only NHM's heights
+    row = a[50, :-5]
+    assert numpy.allclose(row[numpy.isfinite(row)], 400)
 
 
 def test_dem_reads_best(world, monkeypatch):
