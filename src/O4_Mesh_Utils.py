@@ -242,6 +242,10 @@ def build_curv_tol_weight_map(tile, weight_array):
 # +55+012's lakes as much as one pass of the old sequential loop did (mean
 # altitude spread within a triangle 1.40 vs 1.44 cm, same mean change).
 WATER_SWEEPS_PER_PASS = 3
+# Smoothing moves a water vertex at most this far (m) from its DEM altitude:
+# its sweeps spread along a whole water network, and an unlevelled lake
+# sank 90 m toward its outflow at +66+015 (#230).
+WATER_SMOOTH_MAX_SHIFT = 10.0
 
 
 def smooth_water_altitudes(vertices, water_tris, passes):
@@ -252,11 +256,14 @@ def smooth_water_altitudes(vertices, water_tris, passes):
     overwrote the three vertices of one triangle after another, in the
     order of a Python set: the result depended on the vertex numbering, so
     a small change anywhere in a tile moved water altitudes everywhere
-    (up to 2.7 m on +55+012 for another order).
+    (up to 2.7 m on +55+012 for another order). A vertex ends within
+    WATER_SMOOTH_MAX_SHIFT of its altitude before; those altitudes are
+    returned (None when nothing is smoothed).
     """
     if not water_tris or passes <= 0:
-        return
+        return None
     z = vertices[2::6]  # a view: assignments go to vertices
+    z_dem = z.copy()
     tris = numpy.array(sorted(water_tris), dtype=numpy.int64)
     flat = tris.ravel()
     count = numpy.bincount(flat, minlength=len(z))
@@ -266,6 +273,9 @@ def smooth_water_altitudes(vertices, water_tris, passes):
         sums = numpy.bincount(flat, weights=numpy.repeat(means, 3),
                               minlength=len(z))
         z[used] = sums[used] / count[used]
+    z[used] = numpy.clip(z[used], z_dem[used] - WATER_SMOOTH_MAX_SHIFT,
+                         z_dem[used] + WATER_SMOOTH_MAX_SHIFT)
+    return z_dem
 
 
 # level_lakes raises a vertex by at most this much (m): one lower than the
@@ -273,7 +283,7 @@ def smooth_water_altitudes(vertices, water_tris, passes):
 LAKE_MAX_RAISE = 2.0
 
 
-def level_lakes(vertices, water_tris, lakes, tolerance):
+def level_lakes(vertices, water_tris, lakes, tolerance, z_dem=None):
     """Set the water vertices (vertices[6 * i + 2]) in or on a lake of
     lakes [(level, polygon)] to its level; returns how many.
 
@@ -281,7 +291,10 @@ def level_lakes(vertices, water_tris, lakes, tolerance):
     whose DEM altitude is the bank's (#148). tolerance (degrees) catches
     shore nodes the simplification moved off the polygon. A vertex on two
     lakes takes the lower level; one more than LAKE_MAX_RAISE below it is
-    left as it is (an outflow, where a lake's region reaches into it).
+    left as it is (an outflow, where a lake's region reaches into it);
+    with z_dem (the altitudes before smoothing) a vertex whose DEM altitude
+    is within that of the level counts too, as smoothing may have drawn it
+    down along the water network (#230).
     """
     import shapely
     if not lakes or not water_tris:
@@ -295,7 +308,10 @@ def level_lakes(vertices, water_tris, lakes, tolerance):
     levels = numpy.array([level for (level, _) in lakes])
     z = numpy.full(len(idx), numpy.inf)
     numpy.minimum.at(z, pi_, levels[li])
-    hit = numpy.isfinite(z) & (vertices[6 * idx + 2] >= z - LAKE_MAX_RAISE)
+    now = vertices[6 * idx + 2]
+    if z_dem is not None:
+        now = numpy.maximum(now, z_dem[idx])
+    hit = numpy.isfinite(z) & (now >= z - LAKE_MAX_RAISE)
     vertices[6 * idx[hit] + 2] = z[hit]
     return int(hit.sum())
 
@@ -475,12 +491,14 @@ def post_process_nodes_altitudes(tile, metric_k=None, input_x=None):
         )
     if tile.water_smoothing:
         UI.vprint(1, "   Smoothing inland water.")
-        smooth_water_altitudes(vertices, water_tris, tile.water_smoothing)
+        z_dem = smooth_water_altitudes(vertices, water_tris,
+                                       tile.water_smoothing)
         lakes = VECT.read_lake_levels(FNAMES.lake_file(tile))
         if lakes:
             levelled = level_lakes(
                 vertices, water_tris, lakes,
                 (tile.water_simplification + 0.5) * GEO.m_to_lat,
+                z_dem=z_dem,
             )
             UI.vprint(1, "   Levelled", len(lakes), "lake(s),", levelled,
                       "vertices.")
