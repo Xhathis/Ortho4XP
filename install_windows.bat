@@ -1,4 +1,6 @@
 @echo off
+rem Run from this folder, whatever the shortcut's "Start in" (#228).
+cd /d "%~dp0"
 echo Setting up Ortho4XP...
 echo:
 
