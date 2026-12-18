@@ -59,3 +59,37 @@ def test_stop_after_a_tile_ends_the_batch(monkeypatch):
         (UI.stop_requested, UI.red_flag) = (False, False)
     assert runs == [(1, 2)]
     assert "Batch stopped." in lines
+
+
+def test_scheduler_error_stops_the_running_workers(monkeypatch, tmp_path):
+    # #224: Popen refused for the second tile (antivirus, full disk); the
+    # first worker used to go on building on its own.
+    import types
+    import pytest
+    import O4_File_Names as FNAMES
+    monkeypatch.setattr(FNAMES, "Tmp_dir", str(tmp_path))
+    monkeypatch.setattr(UI, "lvprint", lambda *a: None)
+    monkeypatch.setattr(UI, "vprint", lambda *a: None)
+    procs = []
+
+    class Proc:  # a worker still building
+        pid = 1
+
+        def poll(self):
+            return None
+
+    def popen(*args, **kwargs):
+        if procs:
+            raise OSError("access denied")
+        procs.append(Proc())
+        return procs[-1]
+
+    killed = []
+    monkeypatch.setattr(TILE.subprocess, "Popen", popen)
+    monkeypatch.setattr(TILE, "_kill_process_tree", killed.append)
+    UI.stop_requested = False
+    with pytest.raises(OSError):
+        TILE._run_batch_phase(
+            types.SimpleNamespace(custom_build_dir=""), [(1, 2), (3, 4)],
+            (0, 0, 0, 1, 0, 0), 2, last_phase=True, context_file="")
+    assert killed == procs
