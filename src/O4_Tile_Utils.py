@@ -687,6 +687,26 @@ def build_tile_retrying_white(tile):
     return ok
 
 ################################################################################
+def _valid_tiles(list_lat_lon):
+    """The batch's tiles once each, in their order (#222).
+
+    A tile listed twice was built twice, and at the same time by two
+    workers of a parallel batch, both writing its folder. A line that is
+    no tile (+95+200) is reported and left out.
+    """
+    tiles = []
+    for (lat, lon) in list_lat_lon:
+        (lat, lon) = (int(lat), int(lon))
+        if not (-90 <= lat < 90 and -180 <= lon < 180):
+            UI.lvprint(0, f"WARNING: ({lat}, {lon}) is not a tile, skipped.")
+        elif (lat, lon) in tiles:
+            UI.lvprint(1, "Tile", FNAMES.short_latlon(lat, lon),
+                       "is listed twice in the batch: built once.")
+        else:
+            tiles.append((lat, lon))
+    return tiles
+
+
 def build_tile_list(
     tile, list_lat_lon, do_osm, do_mesh, do_mask, do_dsf, do_ovl, override_cfg
 ):
@@ -694,6 +714,10 @@ def build_tile_list(
         return 0
     UI.red_flag = 0
     UI.stop_requested = False
+    list_lat_lon = _valid_tiles(list_lat_lon)
+    if not list_lat_lon:
+        UI.lvprint(0, "ERROR: no tile to build in the batch list.")
+        return 0
     flags = (do_osm, do_mesh, do_mask, do_dsf, do_ovl, override_cfg)
     global keep_mesh_after_step3
     keep_mesh_after_step3 = True
@@ -768,6 +792,13 @@ def _build_tile_list_sequential(tile, list_lat_lon, flags):
         igate = _imagery_gate(probe_tile, steps)
         pending = list(todo)
         while pending:
+            if UI.stop_requested:
+                # Stop pressed while a tile's last step ended (#223): that
+                # tile returned success, and the steps of the next one
+                # clear red_flag when they start.
+                UI.lvprint(0, "Batch stopped.")
+                UI.exit_message_and_bottom_line()
+                return 0
             for g in (gate, igate):
                 if g:
                     g.poll(pending)
