@@ -28,6 +28,10 @@ Each check stands for a bug class seen before:
   flat      land (ortho terrain, not sea) whose highest point is <= 0 m:
             flat_land_km2 is its area then, 0 otherwise (#158: tiles built
             flat at sea level, world_tiles.png overriding the DEM)
+  water     physical inland water (terrain_Water) on triangles that rise more
+            than WATER_RISE_M from their lowest corner to their highest:
+            steep_water_km2 (lakes are levelled flat; #229: a lake's seed on
+            its own shore made almost all land of +64-052 inland water)
 A tile is FLAGGED when a check passes its limit (LIMITS); the numbers are
 printed either way so the limits can be tuned.
 """
@@ -50,7 +54,10 @@ LIMITS = {
     "missing_files": 0,
     "nan": 0,
     "flat_land_km2": 1.0,    # a few rocks at 0 m in the DEM are right
+    "steep_water_km2": 1.0,  # inland water climbing hills: a flooded seed
 }
+# a lake triangle is flat after step 2; river triangles drop a few metres
+WATER_RISE_M = 30.0
 # 16-bit DSF positions are coarser than a ZL18 texel at high latitudes (82 N:
 # up to ~2 texels = 17 cm); #146 was hundreds of texels off.
 UV_TEXELS = 4
@@ -260,7 +267,7 @@ def lint_dsf(path, tile_dir=None, mask_zl=None):
            "pool_max": int(max(len(p) for p in pts)) if pts else 0,
            "points": int(offs[-1])}
     res["nan"] = int((~numpy.isfinite(allp)).sum())
-    phys, tri_terr = [], []
+    phys, tri_terr, tri_water = [], [], []
     uv_bad = mask_bad = uv_range = 0
     worst_uv = (0.0, None)
     for ((ter, flag), tris) in patches.items():
@@ -271,6 +278,7 @@ def lint_dsf(path, tile_dir=None, mask_zl=None):
             # open sea triangles are rightly large: long edges count on land
             tri_terr.append(numpy.full(len(g), name.startswith("terrain/")
                                        and not name.endswith("_sea.ter")))
+            tri_water.append(numpy.full(len(g), name == "terrain_Water"))
         m = TEX.match(name)
         if m:
             v = numpy.unique(g.ravel())
@@ -335,6 +343,13 @@ def lint_dsf(path, tile_dir=None, mask_zl=None):
         res["land_max_m"] = round(float(z.max()), 1) if z.size else None
         res["flat_land_km2"] = (res["land_km2"] if z.size and z.max() <= 0
                                 else 0)
+        zt = allp[T, 2]
+        water = numpy.concatenate(tri_water) & (zt > -32768).all(1)
+        steep = water & (zt.max(1) - zt.min(1) > WATER_RISE_M)
+        res["steep_water_km2"] = round(float(abs(cr[steep]).sum() / 2e6), 2)
+        if steep.any():
+            s = numpy.nonzero(steep)[0]
+            res["steep_water_at"] = [round(float(cy[s[0]]), 5), round(float(cx[s[0]]), 5)]
         a2 = []
         for i in range(3):
             u = P[:, (i + 1) % 3] - P[:, i]
