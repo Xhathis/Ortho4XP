@@ -280,6 +280,9 @@ def build_tile(tile, white_retry_follows=False):
         _remove_stale_temp_files(os.path.join(tile.build_dir, "textures"))
         # A tile config written with write_text_atomic (#111).
         _remove_stale_temp_files(tile.build_dir)
+        # The converter's images (#219), unique names that no later run
+        # overwrites, left when a parallel batch's Stop kills a worker.
+        _remove_stale_temp_files(FNAMES.resource_path("tmp"))
         if UI.cleaning_level > 1 and not tile.grouped:
             for f in os.listdir(os.path.join(tile.build_dir, "textures")):
                 if f[-4:] != ".png":

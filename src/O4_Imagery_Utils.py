@@ -4200,7 +4200,6 @@ def convert_texture(
         out_file_name = FNAMES.dds_file_name_from_attributes(
             til_x_left, til_y_top, zoomlevel, provider_code
         )
-        png_file_name = out_file_name.replace("dds", "png")
     elif type == "tif":
         out_file_name = FNAMES.geotiff_file_name_from_attributes(
             til_x_left, til_y_top, zoomlevel, provider_code
@@ -4210,9 +4209,19 @@ def convert_texture(
                 os.remove(os.path.join(FNAMES.Geotiff_dir, out_file_name))
             except OSError:
                 pass
-        png_file_name = out_file_name.replace("tif", "png")
-        tmp_tif_file_name = os.path.join(
-            FNAMES.resource_path("tmp"), out_file_name.replace("4326", "3857"))
+        tmp_tif_file_name = FNAMES.temp_path_for(os.path.join(
+            FNAMES.resource_path("tmp"), out_file_name.replace("4326", "3857")))
+    # A processed image is handed to the converter in tmp/. Its name is
+    # unique to this process and thread (#219): neighbouring tiles of a
+    # parallel batch convert the border textures of the same name at the
+    # same time, and each wrote, read and deleted tmp/<texture>.png. TGA,
+    # not PNG, for nvcompress (#220): the same DDS, byte for byte, without
+    # PNG's deflate (1-1.5 s per 4096 px texture). DDSTool (macOS) and gdal
+    # (GeoTIFF) keep PNG.
+    tmp_ext = "tga" if type == "dds" and "dar" not in sys.platform else "png"
+    tmp_image = FNAMES.temp_path_for(os.path.join(
+        FNAMES.resource_path("tmp"),
+        os.path.splitext(out_file_name)[0] + "." + tmp_ext))
     UI.vprint(
         1, "   Converting orthophoto(s) to build texture " + out_file_name + "."
     )
@@ -4302,7 +4311,7 @@ def convert_texture(
                 except OSError:
                     pass
             dxt5 = True
-        file_to_convert = os.path.join(FNAMES.resource_path("tmp"), png_file_name)
+        file_to_convert = tmp_image
         erase_tmp_png = True
         big_image.save(file_to_convert)
         # If one wanted to distribute jpegs instead of dds, uncomment the
@@ -4354,7 +4363,7 @@ def convert_texture(
                 except OSError:
                     pass
             dxt5 = True
-        file_to_convert = os.path.join(FNAMES.resource_path("tmp"), png_file_name)
+        file_to_convert = tmp_image
         erase_tmp_png = True
         big_image.save(file_to_convert)
     # finally if nothing needs to be done prior to the conversion
@@ -4452,9 +4461,7 @@ def convert_texture(
                     os.path.join(tile.build_dir, "textures", out_file_name),
                 )
                 try:
-                    os.remove(
-                        os.path.join(FNAMES.resource_path("tmp"), png_file_name)
-                    )
+                    os.remove(tmp_image)
                 except OSError:
                     pass
                 return
@@ -4525,7 +4532,7 @@ def convert_texture(
                 pass
     if erase_tmp_png:
         try:
-            os.remove(os.path.join(FNAMES.resource_path("tmp"), png_file_name))
+            os.remove(tmp_image)
         except OSError:
             pass
     if erase_tmp_tif:
