@@ -166,6 +166,14 @@ SHARP_WHITE_MAX = 0.5
 sharper_imgs = {}
 SNOW_MIN = 0.08
 SNOW_GAIN = 0.08
+# A texture with less snow than SNOW_MIN but this much or more, beside a
+# texture of its region taken whole, joins that region (#235): at ENRA
+# (+66+014, flown 2026-12-21) GO2's late spring capture with 6% snow
+# patches and clouds stayed between Arc's summer textures its neighbours
+# (8% and more) were taken from, straight snow edges along the texture
+# borders. 186 such textures (3-8%) lay beside swaps in 11 pilot tiles.
+# They join only the region beside them, never one through another.
+SNOW_JOIN_MIN = 0.03
 # Candidates whose previews are within SNOW_TIE of the least white one are
 # taken in imagery_fallback order (#202): +47+011's 22992_34816 went to BI
 # at 2% white over Arc at 5.5%, and BI shows snow in shade teal, cyan
@@ -241,9 +249,10 @@ grey_pieces = {}
 BLUE_PIECE = 0.4  # a piece is blue with this share of blue-cast pixels
 BLUE_PIECES_MIN = 40  # of 256
 BLUE_VEG_MAX = 0.02  # vegetation share in the blue pieces, at most
-# {tile coords: {file name: {"dir", "attrs", "now", "snowy", "blue"}}}:
-# the textures downloaded in this run where snow is possible; "snowy":
-# own snow >= SNOW_MIN, "blue": winter blue (#204), "now": the snow share
+# {tile coords: {file name: {"dir", "attrs", "now", "snowy", "blue",
+# "light"}}}: the textures downloaded in this run where snow is possible;
+# "snowy": own snow >= SNOW_MIN, "blue": winter blue (#204), "light": own
+# snow from SNOW_JOIN_MIN to SNOW_MIN (#235), "now": the snow share
 # of the JPG written. The others are there for #205 (a higher level's
 # texture follows the one it lies in).
 snow_seen = {}
@@ -2035,7 +2044,8 @@ def winter_blue(image):
                 and per_piece(veg)[sel].mean() <= BLUE_VEG_MAX)
 
 
-def snow_regions(textures, swapped, order=None, joiners=frozenset()):
+def snow_regions(textures, swapped, order=None, joiners=frozenset(),
+                 light=frozenset()):
     """[(file name, provider code)]: the textures to fetch again so that
     each group of adjacent snowy textures has one provider (#203).
     textures: {file name: (til_x, til_y, zoomlevel, provider code)}, the
@@ -2045,7 +2055,9 @@ def snow_regions(textures, swapped, order=None, joiners=frozenset()):
     them have, ties in order (imagery_fallback). joiners (winter blue,
     #204, in textures too) join a group with swaps through an edge, from
     one to the next, but make no group and link none: the first group
-    that reaches one takes it."""
+    that reaches one takes it. light (#235, in textures too) join a group
+    with swaps only when they share an edge with one of its textures, and
+    reach none beyond."""
     order = list(imagery_fallback if order is None else order)
     where = {(zl, prov, x, y): name
              for (name, (x, y, zl, prov)) in textures.items()}
@@ -2053,7 +2065,7 @@ def snow_regions(textures, swapped, order=None, joiners=frozenset()):
     done = set()
     jobs = []
     for start in sorted(where):
-        if start in done or where[start] in joiners:
+        if start in done or where[start] in joiners or where[start] in light:
             continue
         group = []
         todo = [start]
@@ -2065,7 +2077,8 @@ def snow_regions(textures, swapped, order=None, joiners=frozenset()):
             for (dx, dy) in steps:
                 nxt = (zl, prov, x + dx, y + dy)
                 if (nxt in where and nxt not in done
-                        and where[nxt] not in joiners):
+                        and where[nxt] not in joiners
+                        and where[nxt] not in light):
                     done.add(nxt)
                     todo.append(nxt)
         codes = [swapped[where[k]] for k in group if where[k] in swapped]
@@ -2084,6 +2097,14 @@ def snow_regions(textures, swapped, order=None, joiners=frozenset()):
                         and where[nxt] in joiners):
                     done.add(nxt)
                     todo.append(nxt)
+                    names.append(where[nxt])
+        # the light ones beside the group (not beside its winter blue)
+        for (zl, prov, x, y) in group:
+            for (dx, dy) in steps:
+                nxt = (zl, prov, x + dx, y + dy)
+                if (nxt in where and nxt not in done
+                        and where[nxt] in light):
+                    done.add(nxt)
                     names.append(where[nxt])
         jobs += [(n, target) for n in sorted(names)
                  if swapped.get(n) != target]
@@ -2275,11 +2296,13 @@ def snow_free_regions(tile, workers=1):
     seen = snow_seen.pop(tile_coords, {})
     sharper = sharper_imgs.get(tile_coords, {})
     snowy = {n: r for (n, r) in seen.items() if n not in sharper
-             and (r.get("snowy", True) or r.get("blue"))}
+             and (r.get("snowy", True) or r.get("blue") or r.get("light"))}
     jobs = snow_regions({n: r["attrs"] for (n, r) in snowy.items()},
                         snow_free_imgs.get(tile_coords, {}),
                         joiners={n for (n, r) in snowy.items()
-                                 if r.get("blue")})
+                                 if r.get("blue")},
+                        light={n for (n, r) in snowy.items()
+                               if r.get("light") and not r.get("blue")})
     total = 0
     if jobs:
         UI.vprint(1, f"-> Snow regions: {len(jobs)} texture(s) asked from "
@@ -2323,7 +2346,10 @@ def snow_free_regions(tile, workers=1):
         more = snow_regions({n: r["attrs"] for (n, r) in again.items()},
                             snow_free_imgs.get(tile_coords, {}),
                             joiners={n for (n, r) in again.items()
-                                     if r.get("blue") and n not in followed})
+                                     if r.get("blue") and n not in followed},
+                            light={n for (n, r) in again.items()
+                                   if r.get("light") and not r.get("blue")
+                                   and n not in followed})
         if more:
             joined = _run_jobs(
                 lambda n, c: _join_snow_region(tile_coords, n, seen[n], c),
@@ -3371,7 +3397,8 @@ def download_jpeg_ortho(
                               provider_code),
                     "now": (snow_share(big_image) if (alt or used)
                             else own_snow),
-                    "snowy": own_snow >= SNOW_MIN, "blue": blue}
+                    "snowy": own_snow >= SNOW_MIN, "blue": blue,
+                    "light": SNOW_JOIN_MIN <= own_snow < SNOW_MIN}
         if (sharpest_imagery and success and not UI.red_flag
                 and file_name not in snow_free_imgs.get(tile_coords, {})):
             alt = _sharper_texture(
