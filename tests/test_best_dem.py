@@ -209,7 +209,7 @@ def test_dem_falls_back_to_viewfinder(world, monkeypatch):
     monkeypatch.setattr(BEST, "ensure", lambda *a, **k: BEST.NO_COVERAGE)
     called = []
 
-    def combined(source, lat, lon, info_only):
+    def combined(source, lat, lon, info_only, margin=True):
         called.append(source)
         return (4326, 0, 0, 1, 1, -32768, 3601, 3601,
                 numpy.full((3601, 3601), 7.0, dtype=numpy.float32))
