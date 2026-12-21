@@ -56,7 +56,7 @@ class DEMError(Exception):
 class DEM:
     def __init__(
         self, lat, lon, source="", fill_nodata=True, info_only=False,
-        partial_ok=False,
+        partial_ok=False, margin=True,
     ):
         self.lat = lat
         self.lon = lon
@@ -67,7 +67,7 @@ class DEM:
         else:
             self.alt = self.alt_nostrict
             self.alt_vec = self.alt_vec_nostrict
-        self.load_data(source, info_only, partial_ok)
+        self.load_data(source, info_only, partial_ok, margin)
         if info_only:
             return
         if fill_nodata == "to zero":
@@ -93,7 +93,8 @@ class DEM:
             self.alt_dem.mean(),
         )
 
-    def load_data(self, source, info_only=False, partial_ok=False):
+    def load_data(self, source, info_only=False, partial_ok=False,
+                  margin=True):
         # Samples taken from neighbour tiles on each side of alt_dem.
         self.margin = 0
         if not source:
@@ -125,9 +126,9 @@ class DEM:
                     self.nydem,
                     self.alt_dem,
                 ) = build_combined_raster(
-                    short_source, self.lat, self.lon, info_only
+                    short_source, self.lat, self.lon, info_only, margin
                 )
-                self.margin = COMBINED_MARGIN
+                self.margin = COMBINED_MARGIN if margin else 0
             else:
                 if ensure_elevation(short_source, self.lat, self.lon):
                     (
@@ -435,6 +436,74 @@ class DEM:
 COMBINED_MARGIN = 36
 
 
+class AreaAltitudes:
+    """Altitudes over a tile and its eight neighbours, read with
+    tile-relative coordinates like DEM.alt_vec.
+
+    A lake crossing the tile border used to get its level from the part
+    inside each tile: at +66+015 the strip of a reservoir east of 15 E was
+    its bare low-water bottom and was left to smoothing, 5-14 m above the
+    547 m the rest got in +66+014, a wall along the border (#233). Both
+    tiles see the whole lake polygon in their OSM data: sampled on both
+    tiles' elevation, it gets the same level in each. The neighbours'
+    elevation is loaded at first need with source_of(lat, lon) ->
+    (custom_dem, fill_nodata); NaN where it cannot be read or beyond the
+    3x3 tiles.
+    """
+
+    def __init__(self, tile_dem, lat, lon, source_of):
+        self.lat = lat
+        self.lon = lon
+        self.source_of = source_of
+        self.dems = {(0, 0): tile_dem}
+
+    def dem(self, i, j):
+        if (i, j) not in self.dems:
+            (lat, lon) = (self.lat + j, self.lon + i)
+            dem = None
+            setting = None
+            if -90 <= lat < 90 and -180 <= lon < 180:
+                setting = self.source_of(lat, lon)
+            if setting is not None:
+                (source, fill_nodata) = setting
+                UI.vprint(1, "      Elevation of the neighbour tile",
+                          FNAMES.short_latlon(lat, lon),
+                          "for the lakes crossing the border:")
+                try:
+                    dem = DEM(lat, lon, source, fill_nodata, margin=False)
+                except (DEMError, OSError, ValueError, RuntimeError) as e:
+                    UI.vprint(1, "      NOTE: it could not be read",
+                              f"({e}): those lakes are levelled from",
+                              "this tile's part.")
+            self.dems[(i, j)] = dem
+        return self.dems[(i, j)]
+
+    @staticmethod
+    def tile_of(points):
+        """(i, j) arrays: the tile of each point, (0, 0) for this one; its
+        own edges are its own."""
+        points = numpy.asarray(points, dtype=numpy.float64).reshape(-1, 2)
+        (x, y) = (points[:, 0], points[:, 1])
+        i = numpy.where((x >= 0) & (x <= 1), 0, numpy.floor(x)).astype(int)
+        j = numpy.where((y >= 0) & (y <= 1), 0, numpy.floor(y)).astype(int)
+        return (i, j)
+
+    def __call__(self, points):
+        points = numpy.asarray(points, dtype=numpy.float64).reshape(-1, 2)
+        (i, j) = self.tile_of(points)
+        out = numpy.full(len(points), numpy.nan)
+        for (a, b) in set(zip(i.tolist(), j.tolist())):
+            if abs(a) > 1 or abs(b) > 1:
+                continue
+            dem = self.dem(a, b)
+            if dem is None:
+                continue
+            sel = (i == a) & (j == b)
+            shifted = points[sel] - (a, b)
+            out[sel] = dem.alt_vec(shifted)
+        return out
+
+
 def thin_to_grid(alt_dem, base):
     """Every k-th sample of a grid k times finer than base, else None.
 
@@ -456,7 +525,11 @@ def thin_to_grid(alt_dem, base):
     return alt_dem[::k, ::k]
 
 
-def build_combined_raster(source, lat, lon, info_only):
+def build_combined_raster(source, lat, lon, info_only, margin=True):
+    """The tile's raster of a global source, with COMBINED_MARGIN samples
+    of its neighbours on each side; without margin, its own file alone
+    (AreaAltitudes: a neighbour's neighbours are not needed, nor fetched).
+    """
     world_tiles = numpy.array(
         Image.open(os.path.join(FNAMES.Utils_dir, "world_tiles.png"))
     )
@@ -469,6 +542,8 @@ def build_combined_raster(source, lat, lon, info_only):
         epsg = 4326
         nodata = -32768
         nxdem = nydem = base + 2 * beyond  # = 3673
+        if not margin:
+            (x0, y0, x1, y1, nxdem, nydem) = (0, 0, 1, 1, base, base)
     elif source == ("ALOS"):
         base = 3600
         overlap = 0
@@ -479,11 +554,15 @@ def build_combined_raster(source, lat, lon, info_only):
         epsg = 4326
         nodata = -32768
         nxdem = nydem = base + 2 * beyond  # = 3672
+        if not margin:
+            (x0, y0, x1, y1) = (eps, eps, 1 - eps, 1 - eps)
+            nxdem = nydem = base
     if info_only:
         return (epsg, x0, y0, x1, y1, nodata, nxdem, nydem, None)
     alt_dem = numpy.zeros((nydem, nxdem), dtype=numpy.float32)
     for (lat0, lon0) in itertools.product(
-        (lat, lat - 1, lat + 1), (lon, lon - 1, lon + 1)
+        (lat, lat - 1, lat + 1) if margin else (lat,),
+        (lon, lon - 1, lon + 1) if margin else (lon,),
     ):
         verbose = True if (lat0 == lat and lon0 == lon) else False
         x = (180 + lon0) % 360
@@ -572,7 +651,9 @@ def build_combined_raster(source, lat, lon, info_only):
             tmparray = numpy.zeros((base, base), dtype=numpy.float32)
         by = beyond
         ov = overlap
-        if lat0 == lat and lon0 == lon:
+        if not margin:
+            alt_dem[:, :] = tmparray
+        elif lat0 == lat and lon0 == lon:
             alt_dem[by:-by, by:-by] = tmparray
         elif lat0 == lat and lon0 == lon - 1:
             alt_dem[by:-by, :by] = (

@@ -113,6 +113,36 @@ def _remove_empty_build_dir(tile):
         pass
 
 
+def neighbour_dem_setting(tile, lat, lon):
+    """(custom_dem, fill_nodata) a build of tile (lat, lon) would use: its
+    tile config's, else this tile's; None when this tile's custom_dem is a
+    file of its own (no {latlon}) and the neighbour has no config."""
+    source = None
+    fill_nodata = tile.fill_nodata
+    cbd = tile.custom_build_dir
+    if not cbd or cbd.endswith(("/", "\\")):
+        cfg = os.path.join(
+            FNAMES.build_dir(lat, lon, cbd),
+            "Ortho4XP_" + FNAMES.short_latlon(lat, lon) + ".cfg",
+        )
+        try:
+            with open(cfg, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    (key, _, value) = line.strip().partition("=")
+                    if key == "custom_dem":
+                        source = value
+                    elif key == "fill_nodata":
+                        fill_nodata = value == "True"
+        except OSError:
+            pass
+    if source is None:
+        if (tile.custom_dem and tile.custom_dem not in DEM.available_sources
+                and "{latlon}" not in tile.custom_dem):
+            return None
+        source = tile.custom_dem
+    return (source, fill_nodata or "to zero")
+
+
 ################################################################################
 def build_poly_file(tile):
     if UI.is_working:
@@ -978,11 +1008,19 @@ def include_water(vector_map, tile):
         )
     # Written also when empty, so that step 2 never reads the lakes of an
     # earlier step 1 (#148).
+    # Whole lakes within the 3x3 tiles, sampled on the neighbours' elevation
+    # too: a lake crossing the border gets one level in both tiles (#233).
+    alt_at = DEM.AreaAltitudes(
+        tile.dem, tile.lat, tile.lon,
+        lambda lat, lon: neighbour_dem_setting(tile, lat, lon),
+    )
     lakes = VECT.lake_levels(
-        (VECT.cut_to_tile(pol) for pol in lake_candidates),
+        (VECT.cut_to_tile(pol, -1, 2, -1, 2) for pol in lake_candidates),
         tile.dem,
         min_water_area,
+        alt_at,
     )
+    del alt_at
     UI.vprint(1, "      Lakes levelled flat:", len(lakes))
     try:
         VECT.write_lake_levels(FNAMES.lake_file(tile), lakes)

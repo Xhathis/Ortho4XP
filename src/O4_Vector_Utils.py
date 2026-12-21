@@ -1713,7 +1713,46 @@ LAKE_FLAT_SHARE = 0.6
 LAKE_MIN_LEVEL = 0.5
 
 
-def lake_levels(polygons, dem, area_limit):
+# Regions are kept this far (degrees) beyond the tile, so that the water
+# vertices on its border are levelled too.
+LAKE_TILE_MARGIN = 0.001
+# Neighbouring tiles' elevation can put one lake at two levels (other
+# surveys: a lake of +66+014/+66+015 is 627.6 m in one, 629.0 in the
+# other): each part flat on its own and within this (m) of the others is
+# one flat lake, at the median of all (#233).
+LAKE_TILE_STEP = 2.0
+
+
+def flat_level(z):
+    """(flat, level) of the DEM samples z of a lake part."""
+    (low, level, high) = numpy.percentile(z, (5, 50, 95))
+    flat = (high - low <= LAKE_FLAT_SPREAD
+            or numpy.mean(numpy.abs(z - level) <= LAKE_FLAT_SPREAD / 2)
+            >= LAKE_FLAT_SHARE)
+    return (bool(flat), float(level))
+
+
+def flat_across_tiles(z, tiles):
+    """(flat, level) of samples z taken over several tiles ((i, j) arrays):
+    flat when every tile's samples (LAKE_MIN_SAMPLES at least) are, within
+    LAKE_TILE_STEP of each other's levels; the level is the median of all.
+    """
+    (i, j) = tiles
+    levels = []
+    for key in sorted(set(zip(i.tolist(), j.tolist()))):
+        zk = z[(i == key[0]) & (j == key[1])]
+        if len(zk) < LAKE_MIN_SAMPLES:
+            continue
+        (flat, level) = flat_level(zk)
+        if not flat:
+            return (False, 0.0)
+        levels.append(level)
+    if len(levels) < 2 or max(levels) - min(levels) > LAKE_TILE_STEP:
+        return (False, 0.0)
+    return (True, float(numpy.median(z)))
+
+
+def lake_levels(polygons, dem, area_limit, alt_at=None):
     """[(level, region)] for the flat wide parts of the water polygons
     (tile-relative); level is the median DEM altitude inside.
 
@@ -1722,9 +1761,18 @@ def lake_levels(polygons, dem, area_limit):
     out the shore cells, whose DEM steep banks raise; each part left is
     tested on its own, and its region (the part grown back, within the
     polygon) is what gets levelled. Narrow rivers keep their slope.
+
+    With alt_at (DEM.AreaAltitudes) the polygons may reach beyond the tile:
+    a part is sampled whole, on the neighbours' elevation too, so that the
+    tiles it crosses give it the same level (#233); the regions returned
+    are cut to the tile. Without it, alt_at is dem.alt_vec and the
+    polygons are expected inside the tile.
     """
     step = dem_step(dem)
     margin = 1.5 * max(step)
+    alt = alt_at if alt_at is not None else dem.alt_vec
+    tile_box = geometry.box(-LAKE_TILE_MARGIN, -LAKE_TILE_MARGIN,
+                            1 + LAKE_TILE_MARGIN, 1 + LAKE_TILE_MARGIN)
     lakes = []
     for pol in polygons:
         for polygon in ensure_MultiPolygon(pol).geoms:
@@ -1734,18 +1782,25 @@ def lake_levels(polygons, dem, area_limit):
             if inner.is_empty:
                 continue
             for part in ensure_MultiPolygon(inner).geoms:
+                region = part.buffer(1.5 * margin).intersection(polygon)
+                if not region.intersects(tile_box):
+                    continue
                 points = grid_points_inside(part, step)
                 if len(points) < LAKE_MIN_SAMPLES:
                     continue
-                z = numpy.asarray(dem.alt_vec(points), dtype=numpy.float64)
-                (low, level, high) = numpy.percentile(z, (5, 50, 95))
-                flat = (high - low <= LAKE_FLAT_SPREAD
-                        or numpy.mean(numpy.abs(z - level)
-                                      <= LAKE_FLAT_SPREAD / 2)
-                        >= LAKE_FLAT_SHARE)
+                z = numpy.asarray(alt(points), dtype=numpy.float64)
+                ok = numpy.isfinite(z)
+                (z, points) = (z[ok], points[ok])
+                if len(z) < LAKE_MIN_SAMPLES:
+                    continue
+                (flat, level) = flat_level(z)
+                if not flat and alt_at is not None:
+                    (flat, level) = flat_across_tiles(
+                        z, alt_at.tile_of(points))
                 if not flat or abs(level) < LAKE_MIN_LEVEL:
                     continue
-                region = part.buffer(1.5 * margin).intersection(polygon)
+                if alt_at is not None:
+                    region = region.intersection(tile_box)
                 for piece in ensure_MultiPolygon(region).geoms:
                     if piece.intersects(part):
                         lakes.append((float(level), piece))
