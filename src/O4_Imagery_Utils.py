@@ -2842,9 +2842,11 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
     a = numpy.asarray(big_image.convert("RGB"), dtype=numpy.float32)
     shares = GREY.piece_shares(a, nx)
     # pale pieces on water may be washed out (#211): the image four levels
-    # lower tells
+    # lower tells; not where water freezes, whose pale pieces are ice (#234)
+    washes = GREY.washes_at(
+        GEO.gtile_to_wgs84(x0 + nx / 2, y0 + ny / 2, zoomlevel)[0])
     if not ((shares > GREY.CORE_SHARE).any()
-            or GREY.pale_pieces(a, water, nx).any()):
+            or (washes and GREY.pale_pieces(a, water, nx).any())):
         return {}
     alts = _alt_providers(provider, zoomlevel, (x0 + x1) / 2, (y0 + y1) / 2,
                           size)
@@ -2864,14 +2866,15 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
             return {}
         ref_a = numpy.asarray(ref.convert("RGB"), dtype=numpy.float32)
         take = GREY.placeholder_pieces(a, water, ref_a, nx, shares, land_too)
-        washed = GREY.washed_pieces(a, water, ref_a, nx) & ~take
+        washed = GREY.washed_pieces(a, water, ref_a, nx) & ~take & washes
         if not (take.any() or washed.any()):
             return {}
         # the washed-out picture by cells of the reference's pixels, per
         # paste block: its border is not on the piece grid
         cells = gcd(ref_a.shape[0], water.shape[0], nx * size // GREY.BLOCK)
         wash_cells = GREY.washed_cells(a, ref_a, cells) & \
-            (GREY.per_piece(water.astype(numpy.float32), cells) >= 0.5)
+            (GREY.per_piece(water.astype(numpy.float32), cells) >= 0.5) & \
+            washes
         rep = (nx * size // GREY.BLOCK) // cells
         wash_blocks = numpy.repeat(numpy.repeat(wash_cells, rep, 0), rep, 1)
         near = (GREY.cell_means(ref_a, nx), GREY.cell_means(a, nx))

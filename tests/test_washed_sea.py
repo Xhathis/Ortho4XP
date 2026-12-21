@@ -123,3 +123,26 @@ def test_paste_mask_takes_the_washed_edge_beside():
     m = GREY.paste_mask(arr(own), block, have, w)
     assert m[N + 8:2 * N - 8, 2 * N:2 * N + 12].min() > 0.9
     assert m[:8, :8].max() == 0
+
+
+# 66 N at ENRA (+66+014): spring captures of lakes in break-up
+BOX_ICE = (35488, 16544, 35504, 16560)
+
+
+def test_washes_only_where_water_does_not_freeze():
+    assert GREY.washes_at(18.4) and GREY.washes_at(-39.9)
+    assert not GREY.washes_at(66.2) and not GREY.washes_at(-54.8)
+
+
+def test_lake_ice_far_north_is_left(pieces):
+    # pale pieces on water, the lower image dark: ice floes in a lake's
+    # break-up, not a washed-out capture; Arc@'s open water made black
+    # squares in the ice (#234)
+    (alt, asked, _) = pieces
+    alt["A"] = other_sea
+    im = texture()
+    before = arr(im)
+    assert IMG._grey_pieces(im, BOX_ICE, 16, IMG.providers_dict["T"],
+                            WET) == {}
+    assert (arr(im) == before).all()
+    assert asked == []
