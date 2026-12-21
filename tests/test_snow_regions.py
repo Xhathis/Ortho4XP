@@ -116,3 +116,57 @@ def _fake_provider(monkeypatch, image, down=0):
     monkeypatch.setattr(IMG, "build_texture_from_tilbox", build)
     monkeypatch.setattr(IMG, "providers_dict", {"A": provider("A")})
     return built
+
+
+def test_light_snow_beside_a_region_joins_it():
+    # ENRA (#235): a 6% texture between swapped ones took GO2's spring
+    # capture between Arc's summer
+    textures = {"a": tex(0, 0), "b": tex(1, 0), "l": tex(2, 0),
+                "m": tex(0, 1)}
+    swapped = {"a": "Arc", "b": "Arc"}
+    assert IMG.snow_regions(textures, swapped, ["Arc", "BI"],
+                            light={"l", "m"}) == [("l", "Arc"), ("m", "Arc")]
+
+
+def test_light_snow_reaches_no_further():
+    # l2 is beside l only: light textures link nothing
+    textures = {"a": tex(0, 0), "l": tex(1, 0), "l2": tex(2, 0),
+                "c": tex(3, 0)}
+    swapped = {"a": "Arc", "c": "BI"}
+    assert IMG.snow_regions(textures, swapped, ["Arc", "BI"],
+                            light={"l", "l2"}) == [("l", "Arc"), ("l2", "BI")]
+    # without a swapped region beside it nothing moves
+    assert IMG.snow_regions({"l": tex(0, 0), "l2": tex(1, 0)}, {}, ["Arc"],
+                            light={"l", "l2"}) == []
+    # nor through a group without a swap
+    textures = {"s": tex(0, 0), "l": tex(1, 0)}
+    assert IMG.snow_regions(textures, {}, ["Arc"], light={"l"}) == []
+
+
+def test_light_snow_does_not_bridge_two_groups():
+    # a light texture between two groups belongs to the first that reaches
+    # it and keeps them apart
+    textures = {"a": tex(0, 0), "l": tex(1, 0), "c": tex(2, 0)}
+    swapped = {"a": "Arc", "c": "BI"}
+    jobs = IMG.snow_regions(textures, swapped, ["Arc", "BI"], light={"l"})
+    assert jobs == [("l", "Arc")]
+
+
+def test_regions_pass_takes_light_snow_beside_a_swap(monkeypatch, tmp_path):
+    _fake_provider(monkeypatch, textured(GROUND))
+    monkeypatch.setattr(IMG, "imagery_fallback", ["A"])
+    monkeypatch.setattr(IMG, "snow_free_imgs", {"+66+014": {"a": "A"}})
+    monkeypatch.setattr(IMG, "sharper_imgs", {})
+
+    def rec(i, now, **kind):
+        return {"dir": str(tmp_path), "attrs": tex(i, 0), "now": now,
+                "snowy": False, "blue": False, "light": False} | kind
+
+    monkeypatch.setattr(IMG, "snow_seen", {"+66+014": {
+        "a": rec(0, 0.0, snowy=True),
+        "l": rec(1, 0.064, light=True),     # ENRA's 16496_35472
+        "l2": rec(2, 0.05, light=True),     # beside l only
+        "s": rec(3, 0.01)}})
+    tile = SimpleNamespace(lat=66, lon=14)
+    assert IMG.snow_free_regions(tile, 1) == 1
+    assert IMG.snow_free_imgs["+66+014"] == {"a": "A", "l": "A"}
