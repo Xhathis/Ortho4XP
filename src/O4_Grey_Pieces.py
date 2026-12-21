@@ -78,6 +78,13 @@ PALE_LUMA = 110.0
 # a fallback piece stands in for a washed one only this much closer in
 # colour to the lower image
 WASH_CLOSER = 0.5
+# Water freezes beyond this latitude: GO2's spring captures show lakes in
+# break-up, ice floes far paler than its ice-free image four levels lower.
+# At ENRA (+66+014, 2026-12-21) six such pieces of a lake were taken from
+# Arc@'s dark open water, black squares in the ice (#234). The washed-out
+# pieces #211 is for were all tropical (Anegada, the Virgin Islands); the
+# grain test (placeholder_pieces) stays everywhere.
+WASH_MAX_LAT = 40.0
 
 
 def _grey(a):
@@ -262,6 +269,11 @@ def pale_pieces(a, water, pieces=16):
     pa = cell_means(a, pieces)
     return ((per_piece(water.astype(numpy.float32), pieces) >= CORE_WATER)
             & (_sat(pa) < PALE_SAT) & (pa @ LUMA > PALE_LUMA))
+
+
+def washes_at(lat):
+    """Washed-out pieces are looked for at latitude lat (#234)."""
+    return abs(lat) < WASH_MAX_LAT
 
 
 def washed_pieces(a, water, ref, pieces=16):

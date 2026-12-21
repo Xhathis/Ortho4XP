@@ -159,7 +159,8 @@ def pieces(monkeypatch):
     return (alt, asked, ref)
 
 
-BOX = (1600, 3200, 1616, 3216)
+# 18 N, like Anegada: washed-out pieces are looked for there (#234)
+BOX = (1600, 29440, 1616, 29456)
 
 
 def other_sea(x, y):
