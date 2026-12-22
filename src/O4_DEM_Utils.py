@@ -56,8 +56,11 @@ class DEMError(Exception):
 class DEM:
     def __init__(
         self, lat, lon, source="", fill_nodata=True, info_only=False,
-        partial_ok=False, margin=True,
+        partial_ok=False, margin=True, neighbours=None,
     ):
+        """neighbours(lat, lon) -> (custom_dem, fill_nodata) of a
+        neighbour tile, or None: given for a tile's own elevation, its
+        edges are then shared with its neighbours' (#239)."""
         self.lat = lat
         self.lon = lon
         source = source.replace("{latlon}", FNAMES.hem_latlon(lat, lon))
@@ -70,6 +73,10 @@ class DEM:
         self.load_data(source, info_only, partial_ok, margin)
         if info_only:
             return
+        if neighbours is not None and ";" not in source:
+            # before the fill: a void on the edge takes the neighbour's
+            # data, and both tiles compare the same raw lines
+            self.share_edges(neighbours)
         if fill_nodata == "to zero":
             self.nodata_to_zero()
         elif fill_nodata:
@@ -272,6 +279,41 @@ class DEM:
         if info_only:
             return view
         raise DEMError("the Best terrain could not be made for this tile")
+
+    def share_edges(self, neighbours):
+        """harmonise_edges with the raw elevation of the neighbours that
+        have land (a sea neighbour, or one that cannot be read, is left
+        out: its tile is not built)."""
+        loaded = {}
+
+        def neighbour(i, j):
+            if (i, j) not in loaded:
+                (lat, lon) = (self.lat + j, self.lon + i)
+                dem = None
+                setting = None
+                if -90 <= lat < 90 and -180 <= lon < 180:
+                    setting = neighbours(lat, lon)
+                if setting is not None:
+                    try:
+                        dem = DEM(lat, lon, setting[0], fill_nodata=False,
+                                  margin=False)
+                        if not has_relief(dem.alt_dem, dem.nodata):
+                            dem = None  # sea: no tile is built there
+                    except (DEMError, OSError, ValueError, RuntimeError) as e:
+                        UI.vprint(1, "    NOTE: the elevation of neighbour",
+                                  FNAMES.short_latlon(lat, lon), "could not",
+                                  f"be read ({e}): the shared edge is this",
+                                  "tile's own.")
+                        dem = None
+                loaded[(i, j)] = dem
+            return loaded[(i, j)]
+
+        UI.vprint(1, "    Sharing the tile's edges with its neighbours.")
+        changed = harmonise_edges(self, neighbour)
+        if changed:
+            UI.vprint(1, f"    {changed} edge(s) differed from the"
+                      " neighbour's by more than", EDGE_TOL, "m somewhere:"
+                      " blended into the shared line.")
 
     def snapshot(self):
         """A copy of the elevation as it is now, to read with alt and
@@ -502,6 +544,347 @@ class AreaAltitudes:
             shifted = points[sel] - (a, b)
             out[sel] = dem.alt_vec(shifted)
         return out
+
+
+################################################################################
+# Shared tile edges (#239). Each tile's elevation file holds the sample
+# line on its border, and so does its neighbour's: the two were never
+# compared. Where they differ the mesh steps at the border, as each tile's
+# border vertices take its own file's line. The census of 2026-12-22 found
+# 316 of 2,150 HGT pairs differing by more than 20 m somewhere, and corrupt
+# edge lines in the source files: N49W119/N49W120's south row at 0 m (a
+# 1,800 m trench along 49 N), N61W142..N63W142's east column at half its
+# height, N35E137/N35E138/N36E137's line at two thirds; voids on an edge
+# were filled by each tile from its own interior. Both tiles now compute
+# the same line from the same four lines (each file's edge and the line
+# next to it), and blend their own data into it.
+EDGE_TOL = 5.0        # m; an edge sample this far beyond its inner lines
+EDGE_TAPER_DEG = 0.01  # the blend's width (the combined raster's margin)
+
+
+def shared_edge(ea, ia, ha, eb, ib, hb):
+    return shared_edge_and_trust(ea, ia, ha, eb, ib, hb)[0]
+
+
+def shared_edge_and_trust(ea, ia, ha, eb, ib, hb):
+    """The shared edge line of two tiles, from each one's edge line (ea,
+    eb), the line next to it inside (ia, ib, at distances ha, hb from the
+    edge) and NaN where a file has no data. An edge sample is plausible
+    within its two inner lines' range, widened by EDGE_TOL and a quarter
+    of their difference (steep ground); a corrupt or void one is not. Both
+    plausible: their mean; one: that one; none: the line interpolated
+    between the inner lines. Symmetric: swapping a and b gives the same.
+    Returns (line, a plausible, b plausible, tolerance)."""
+    # rounded: the two tiles interpolate each other's lines, and a sample
+    # at the tolerance's limit must be judged alike on both sides
+    (ea, ia, eb, ib) = (numpy.round(numpy.asarray(v, dtype=numpy.float64), 3)
+                        for v in (ea, ia, eb, ib))
+    with numpy.errstate(invalid="ignore"):
+        lo = numpy.fmin(ia, ib)
+        hi = numpy.fmax(ia, ib)
+        spread = numpy.where(numpy.isfinite(ia) & numpy.isfinite(ib),
+                             numpy.abs(ia - ib), 0.0)
+        t = EDGE_TOL + 0.25 * spread
+        known = numpy.isfinite(lo)
+
+        def plausible(e):
+            return numpy.isfinite(e) & (~known | ((e >= lo - t)
+                                                  & (e <= hi + t)))
+        va = plausible(ea)
+        vb = plausible(eb)
+        m = numpy.where(
+            numpy.isfinite(ia) & numpy.isfinite(ib),
+            (ia * hb + ib * ha) / (ha + hb),
+            numpy.where(numpy.isfinite(ia), ia, ib),
+        )
+    line = numpy.where(va & vb, 0.5 * (ea + eb),
+                       numpy.where(va, ea, numpy.where(vb, eb, m)))
+    return (line, va, vb, t)
+
+
+def _nan(dem, a):
+    a = numpy.array(a, dtype=numpy.float64)
+    a[a == dem.nodata] = numpy.nan
+    return a
+
+
+def _grid_index(v0, v1, n, value):
+    """Index of the sample at value on a grid of n samples from v0 to v1,
+    None if none lies there (or no sample line next to it inside)."""
+    if n < 3 or v1 <= v0:
+        return None
+    k = (value - v0) / (v1 - v0) * (n - 1)
+    r = int(round(k))
+    if abs(k - r) > 1e-3 or not (0 <= r <= n - 1):
+        return None
+    return r
+
+
+def edge_lines(dem, side):
+    """(positions, edge, inner, spacing, index, step) of dem's own tile
+    on side W/E/S/N: positions along the edge (tile units, 0 to 1), the
+    edge line and the line next to it inside (NaN for no data), their
+    distance (tile units), the edge's row or column in alt_dem and the
+    direction inward (+1/-1). None if the grid has no line on that edge.
+    The inner line's two end samples are NaN: they lie on the edges
+    across it (a corrupt line there must not judge this one's corner)."""
+    lines = _edge_lines(dem, side)
+    if lines is not None:
+        inner = lines[2]
+        if len(inner) > 2:
+            inner[0] = inner[-1] = numpy.nan
+    return lines
+
+
+def _edge_lines(dem, side):
+    (ny, nx) = dem.alt_dem.shape
+    if side in ("W", "E"):
+        c = _grid_index(dem.x0, dem.x1, nx, 0.0 if side == "W" else 1.0)
+        if c is None:
+            return None
+        step = 1 if side == "W" else -1
+        if not 0 <= c + step < nx:
+            return None
+        ys = dem.y1 - numpy.arange(ny) * (dem.y1 - dem.y0) / (ny - 1)
+        inside = (ys >= -1e-9) & (ys <= 1 + 1e-9)
+        return (ys[inside], _nan(dem, dem.alt_dem[inside, c]),
+                _nan(dem, dem.alt_dem[inside, c + step]),
+                (dem.x1 - dem.x0) / (nx - 1), c, step)
+    r = _grid_index(dem.y0, dem.y1, ny, 0.0 if side == "S" else 1.0)
+    if r is None:
+        return None
+    r = ny - 1 - r  # rows run from the north
+    step = -1 if side == "S" else 1
+    if not 0 <= r + step < ny:
+        return None
+    xs = dem.x0 + numpy.arange(nx) * (dem.x1 - dem.x0) / (nx - 1)
+    inside = (xs >= -1e-9) & (xs <= 1 + 1e-9)
+    return (xs[inside], _nan(dem, dem.alt_dem[r, inside]),
+            _nan(dem, dem.alt_dem[r + step, inside]),
+            (dem.y1 - dem.y0) / (ny - 1), r, step)
+
+
+def _interp_nan(x, xp, fp):
+    """fp (NaN for no data) at x, linear; NaN next to a no-data sample."""
+    ok = numpy.isfinite(fp)
+    if ok.sum() < 2:
+        return numpy.full(len(x), numpy.nan)
+    out = numpy.interp(x, xp[ok], fp[ok])
+    bad = numpy.interp(x, xp, (~ok).astype(numpy.float64)) > 0
+    out[bad] = numpy.nan
+    return out
+
+
+OPPOSITE = {"W": "E", "E": "W", "S": "N", "N": "S"}
+NEIGHBOUR = {"W": (-1, 0), "E": (1, 0), "S": (0, -1), "N": (0, 1)}
+
+
+def shared_line(da, side, db):
+    """The shared line of da's side and db's opposite side (db the tile
+    beyond it), at da's samples: (positions, line, da's edge, da's inner
+    line, spacing, index, step, da's edge plausible, tolerance), or None
+    if a grid has no line there."""
+    own = edge_lines(da, side)
+    theirs = edge_lines(db, OPPOSITE[side]) if db is not None else None
+    if own is None or theirs is None:
+        return None
+    (pos, ea, ia, ha, idx, step) = own
+    (pb, eb, ib, hb, _, _) = theirs
+    o = numpy.argsort(pb)
+    (pb, eb, ib) = (pb[o], eb[o], ib[o])
+    # The line is worked out on the coarser of the two grids, the same
+    # one for both tiles, and the finer one follows it: both edges are
+    # then the same polyline (with a different number of samples per row,
+    # as ArcticDEM's and Best's grids north and south of a border have,
+    # each tile working on its own samples left steps of up to 15 m).
+    o = numpy.argsort(pos)
+    (pa_s, ea_s, ia_s) = (pos[o], ea[o], ia[o])
+    if len(pb) < len(pa_s) or (len(pb) == len(pa_s)
+                               and not numpy.allclose(pb, pa_s)
+                               and pb[1] > pa_s[1]):
+        common = pb
+    else:
+        common = pa_s
+    ca = _resample(common, pa_s, ea_s, ia_s)
+    cb = _resample(common, pb, eb, ib)
+    (cl, cva, cvb, _) = shared_edge_and_trust(ca[0], ca[1], ha, cb[0], cb[1],
+                                              hb)
+    _line_ends(common, cl, cva, cvb, ca[0], cb[0])
+    line = _interp_nan(pos, common, cl)
+    # this tile's own samples, judged on its grid, for its blend
+    (_, va, _, t) = shared_edge_and_trust(
+        ea, ia, ha, _interp_nan(pos, pb, eb), _interp_nan(pos, pb, ib), hb)
+    own_ok = numpy.interp(pos, common, cva.astype(numpy.float64)) > 0.5
+    va = va & own_ok
+    return (pos, line, ea, ia, ha, idx, step, va, t)
+
+
+def _resample(at, pos, edge, inner):
+    """A tile's edge and inner lines (sorted by pos) at positions at; the
+    inner line's ends stay unknown there (edge_lines)."""
+    if len(at) == len(pos) and numpy.allclose(at, pos):
+        return (edge, inner)
+    e = _interp_nan(at, pos, edge)
+    i = _interp_nan(at, pos, inner)
+    i[0] = i[-1] = numpy.nan
+    return (e, i)
+
+
+def _line_ends(pos, line, va, vb, ea, eb):
+    """The line's two end samples, in place. Their inner lines are the
+    lines across (edge_lines leaves them out), so they are judged by the
+    shared line next to them instead: an end sample within EDGE_TOL plus
+    the line's slope of its extension is plausible; none: the extension.
+    At 141 W N61W142 and its neighbour N62W142 both had half heights at
+    their common corner, and passed as plausible."""
+    n = len(line)
+    if n < 4:
+        return
+    order = numpy.argsort(pos)
+    for (k, k1, k2) in ((order[0], order[1], order[2]),
+                        (order[-1], order[-2], order[-3])):
+        (s1, s2) = (line[k1], line[k2])
+        if not (numpy.isfinite(s1) and numpy.isfinite(s2)):
+            continue
+        guess = round(float(2 * s1 - s2), 3)
+        tol = EDGE_TOL + 2 * abs(float(s1 - s2))
+        ok_a = bool(numpy.isfinite(ea[k]) and abs(ea[k] - guess) <= tol)
+        ok_b = bool(numpy.isfinite(eb[k]) and abs(eb[k] - guess) <= tol)
+        if ok_a and ok_b:
+            line[k] = 0.5 * (ea[k] + eb[k])
+        elif ok_a:
+            line[k] = ea[k]
+        elif ok_b:
+            line[k] = eb[k]
+        else:
+            line[k] = guess
+        va[k] = ok_a
+        vb[k] = ok_b
+
+
+def _line_end(line, at):
+    """The shared line's value at position at (0 or 1), None if NaN."""
+    (pos, s) = (line[0], line[1])
+    k = int(numpy.argmin(numpy.abs(pos - at)))
+    return float(s[k]) if numpy.isfinite(s[k]) else None
+
+
+def harmonise_edges(dem, neighbour):
+    """Make dem's tile edges the lines its neighbours compute too
+    (shared_edge), and blend its own data into them over EDGE_TAPER_DEG.
+    neighbour(i, j) is the raw (unfilled) DEM of the tile i east, j north,
+    or None (no file, sea, the world's edge). Corners take the median of
+    the median of the shared lines of the four tiles that meet there
+    (each tile computes all four, from the same files). Returns the
+    number of edges changed by more than EDGE_TOL somewhere."""
+    lines = {}
+    for side in ("W", "E", "S", "N"):
+        sl = shared_line(dem, side, neighbour(*NEIGHBOUR[side]))
+        if sl is None:
+            continue
+        (pos, s, ea, ia, ha, idx, step, va, t) = sl
+        lines[side] = [pos, ea, ia, s, idx, step, ha, va, t]
+    if not lines:
+        return 0
+    corner_of = {("W", "S"): (-1, -1, 0.0, 0.0), ("E", "S"): (1, -1, 1.0, 0.0),
+                 ("W", "N"): (-1, 1, 0.0, 1.0), ("E", "N"): (1, 1, 1.0, 1.0)}
+    for ((sx, sy), (i, j, x, y)) in corner_of.items():
+        # the four lines meeting at the corner: this tile's two, and the
+        # two between its neighbours there
+        horiz = neighbour(i, 0)   # beyond side sx
+        vert = neighbour(0, j)    # beyond side sy
+        diag = neighbour(i, j)
+        vals = []
+        for (da, side, db, at) in (
+                (dem, sx, horiz, y), (dem, sy, vert, x),
+                (vert, sx, diag, 1.0 - y), (horiz, sy, diag, 1.0 - x)):
+            if da is None or db is None:
+                continue
+            if da is dem:
+                if side not in lines:
+                    continue
+                sl = (lines[side][0], lines[side][3])
+            else:
+                sl = shared_line(da, side, db)
+                if sl is None:
+                    continue
+            v = _line_end(sl, at)
+            if v is not None:
+                vals.append(v)
+        if len(vals) < 2:
+            continue
+        cv = float(numpy.median(vals))
+        for (side, at) in ((sx, y), (sy, x)):
+            if side not in lines:
+                continue
+            (pos, s) = (lines[side][0], lines[side][3])
+            k = int(numpy.argmin(numpy.abs(pos - at)))
+            ref = s[k]
+            if not numpy.isfinite(ref):
+                continue
+            d = numpy.abs(pos - at)
+            w = numpy.clip(1 - d / EDGE_TAPER_DEG, 0, 1)
+            s = s + (cv - ref) * w
+            s[k] = cv
+            lines[side][3] = s
+    changed = 0
+    finals = []
+    for (side, (pos, ea, ia, s, idx, step, ha, va, t)) in lines.items():
+        ok = numpy.isfinite(s)
+        if not ok.any():
+            continue
+        # The interior is blended toward the shared line where it differs:
+        # measured from this tile's edge where that was plausible; from
+        # the line inside where the edge was corrupt or void, and only
+        # beyond the steep-ground tolerance (a corrupt line over a sound
+        # interior is just replaced)
+        with numpy.errstate(invalid="ignore"):
+            base = numpy.where(va, ea, ia)
+            # the ends have no inner sample of their own (edge_lines): the
+            # blend there continues the one next to them along the line
+            order = numpy.argsort(pos)
+            for (k, k1) in ((order[0], order[1]), (order[-1], order[-2])):
+                if not numpy.isfinite(base[k]) and numpy.isfinite(base[k1]):
+                    base[k] = s[k] - (s[k1] - base[k1])
+            delta = numpy.where(ok & numpy.isfinite(base), s - base, 0.0)
+            far = numpy.where(va, numpy.abs(delta) > EDGE_TOL,
+                              numpy.abs(delta) > t)
+        if far.any():
+            changed += 1
+        k_max = max(1, int(round(EDGE_TAPER_DEG / ha)))
+        # samples of alt_dem along the edge that lie in the tile
+        if side in ("W", "E"):
+            (ny, nx) = dem.alt_dem.shape
+            ys = dem.y1 - numpy.arange(ny) * (dem.y1 - dem.y0) / (ny - 1)
+            rows = numpy.nonzero((ys >= -1e-9) & (ys <= 1 + 1e-9))[0]
+            finals.append(((rows[ok], idx), s[ok]))
+            for d in range(1, k_max):
+                c = idx + d * step
+                if not 0 <= c < nx:
+                    break
+                w = 1 - d / k_max
+                col = dem.alt_dem[rows, c]
+                valid = far & (col != dem.nodata)
+                col[valid] += (delta[valid] * w).astype(col.dtype)
+                dem.alt_dem[rows, c] = col
+        else:
+            (ny, nx) = dem.alt_dem.shape
+            xs = dem.x0 + numpy.arange(nx) * (dem.x1 - dem.x0) / (nx - 1)
+            cols = numpy.nonzero((xs >= -1e-9) & (xs <= 1 + 1e-9))[0]
+            finals.append(((idx, cols[ok]), s[ok]))
+            for d in range(1, k_max):
+                r = idx + d * step
+                if not 0 <= r < ny:
+                    break
+                w = 1 - d / k_max
+                row = dem.alt_dem[r, cols]
+                valid = far & (row != dem.nodata)
+                row[valid] += (delta[valid] * w).astype(row.dtype)
+                dem.alt_dem[r, cols] = row
+    for (where, values) in finals:
+        dem.alt_dem[where] = values
+    return changed
+
 
 
 def thin_to_grid(alt_dem, base):
