@@ -143,6 +143,23 @@ def neighbour_dem_setting(tile, lat, lon):
     return (source, fill_nodata or "to zero")
 
 
+def built_neighbour_dem_setting(tile, lat, lon):
+    """neighbour_dem_setting for a neighbour that has a tile config (is or
+    will be built), else None: the edges are shared with tiles only, and
+    no elevation (a Best file takes minutes) is made for a tile that is
+    never built (#239)."""
+    cbd = tile.custom_build_dir
+    if cbd and not cbd.endswith(("/", "\\")):
+        return None
+    cfg = os.path.join(
+        FNAMES.build_dir(lat, lon, cbd),
+        "Ortho4XP_" + FNAMES.short_latlon(lat, lon) + ".cfg",
+    )
+    if not os.path.isfile(cfg):
+        return None
+    return neighbour_dem_setting(tile, lat, lon)
+
+
 ################################################################################
 def build_poly_file(tile):
     if UI.is_working:
@@ -361,6 +378,9 @@ def include_airports(vector_map, tile):
             tile.custom_dem,
             tile.fill_nodata or "to zero",
             info_only=False,
+            # its border lines are the neighbours' too (#239)
+            neighbours=lambda lat, lon: built_neighbour_dem_setting(
+                tile, lat, lon),
         )
     except DEM.DEMError as e:
         # Building on with zero altitude gave a flat tile that a batch

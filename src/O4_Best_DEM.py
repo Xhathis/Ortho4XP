@@ -420,7 +420,9 @@ def make_tile(lat, lon, hgt_file, session=None):
         band.SetNoDataValue(NODATA)
         band.WriteArray(out.astype(numpy.float32))
         ds = None
-        os.replace(tmp, path)
+        # a neighbour's worker in a parallel batch may make this
+        # tile's file at the same time, and read it (#239)
+        FNAMES.finish_temp_file(tmp, path)
         UI.vprint(1, "    Best terrain for tile", tile + ":",
                   ", ".join(used) + ".")
         return OK

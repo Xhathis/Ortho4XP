@@ -158,7 +158,9 @@ def make_tile(lat, lon, hgt_file, session=None):
         band.SetNoDataValue(NODATA)
         band.WriteArray(alt.astype(numpy.float32))
         ds = None
-        os.replace(tmp, out)
+        # a neighbour's worker in a parallel batch may make this
+        # tile's file at the same time, and read it (#239)
+        FNAMES.finish_temp_file(tmp, out)
         if valid.all():
             UI.vprint(1, "    ArcticDEM covers all of tile",
                       FNAMES.short_latlon(lat, lon) + ".")
