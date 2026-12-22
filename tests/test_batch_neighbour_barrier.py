@@ -119,11 +119,24 @@ def test_requeued_neighbour_holds_tile(batch, monkeypatch):
 
 
 def test_one_phase_only(batch, monkeypatch):
-    # Steps 2.5-3 alone (meshes from an earlier batch): no waiting at all.
+    # Steps 2.5-3 alone (meshes from an earlier batch): no waiting for
+    # meshes, but neighbours A and B never run step 3 at once (#236), so C
+    # goes before B.
     events = fake_workers(monkeypatch, {})
     assert TILE.build_tile_list(FakeTile(), [A, B, C], 0, 0, 1, 1, 0, 0) == 1
     assert [e for e in events if e[0] == "start"] == [
-        ("start", 1, A), ("start", 1, B), ("start", 1, C)]
+        ("start", 1, A), ("start", 1, C), ("start", 1, B)]
+    assert index(events, "start", 1, B) > index(events, "end", 1, A)
+
+
+def test_neighbours_run_step3_one_after_another(batch, monkeypatch):
+    """#236: in phase 2 too; C and D (neighbours) wait for each other, not
+    for A and B."""
+    events = fake_workers(monkeypatch, {(A, 1): 6})
+    assert TILE.build_tile_list(FakeTile(), [A, B, C, D], 1, 1, 1, 1, 0, 0) == 1
+    assert index(events, "start", 1, B) > index(events, "end", 1, A)
+    assert index(events, "start", 1, D) > index(events, "end", 1, C)
+    assert index(events, "start", 1, C) < index(events, "end", 1, A)
 
 
 def test_stop_kills_both_phases(batch, monkeypatch):
