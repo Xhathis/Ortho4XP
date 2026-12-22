@@ -246,6 +246,8 @@ WATER_SWEEPS_PER_PASS = 3
 # its sweeps spread along a whole water network, and an unlevelled lake
 # sank 90 m toward its outflow at +66+015 (#230).
 WATER_SMOOTH_MAX_SHIFT = 10.0
+# A vertex this close (tile-local units) to the tile's border is on it.
+BORDER_EPS = 1e-9
 
 
 def smooth_water_altitudes(vertices, water_tris, passes):
@@ -259,6 +261,12 @@ def smooth_water_altitudes(vertices, water_tris, passes):
     (up to 2.7 m on +55+012 for another order). A vertex ends within
     WATER_SMOOTH_MAX_SHIFT of its altitude before; those altitudes are
     returned (None when nothing is smoothed).
+
+    Vertices on the tile's border keep their DEM altitude: the neighbour
+    smooths the same river over its own water network, so a smoothed
+    border vertex had another altitude on each side, a step in the water
+    surface of up to 5 m (#243; #239 makes the DEM along the border the
+    same in both tiles).
     """
     if not water_tris or passes <= 0:
         return None
@@ -267,7 +275,10 @@ def smooth_water_altitudes(vertices, water_tris, passes):
     tris = numpy.array(sorted(water_tris), dtype=numpy.int64)
     flat = tris.ravel()
     count = numpy.bincount(flat, minlength=len(z))
-    used = count > 0
+    (x, y) = (vertices[0::6], vertices[1::6])
+    on_border = ((x <= BORDER_EPS) | (x >= 1 - BORDER_EPS)
+                 | (y <= BORDER_EPS) | (y >= 1 - BORDER_EPS))
+    used = (count > 0) & ~on_border
     for _ in range(passes * WATER_SWEEPS_PER_PASS):
         means = z[tris].mean(axis=1)
         sums = numpy.bincount(flat, weights=numpy.repeat(means, 3),
