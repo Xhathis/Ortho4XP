@@ -352,3 +352,42 @@ def test_extract_with_a_failed_survey_marks_the_floor(gs, monkeypatch):
     floor = SEAF.Floor(55, 12)
     DSF.extract_elevation_and_bathymetry_data(55, 12, floor)
     assert floor.failed
+
+
+def _write_tif(path, arr, nodata=None):
+    from osgeo import gdal
+    ds = gdal.GetDriverByName("GTiff").Create(
+        str(path), arr.shape[1], arr.shape[0], 1, gdal.GDT_Float32)
+    ds.SetGeoTransform((12, 0.5, 0, 56, 0, -0.5))
+    if nodata is not None:
+        ds.GetRasterBand(1).SetNoDataValue(nodata)
+    ds.GetRasterBand(1).WriteArray(arr)
+    ds = None
+
+
+def test_emodnet_zeros_are_no_data(tmp_path):
+    # #238: EMODnet's WCS answers 0.0 where it has no data (Nuuk, Disko
+    # Bay, the Gulf of Maine were all zeros)
+    pytest.importorskip("osgeo")
+    p = tmp_path / "e.tif"
+    _write_tif(p, numpy.array([[0.0, -12.5], [3.0, -9999.0]], numpy.float32),
+               nodata=-9999.0)
+    (arr, gt) = SEAF._read_emodnet(str(p))
+    assert numpy.isnan(arr[0, 0]) and numpy.isnan(arr[1, 1])
+    assert arr[0, 1] == -12.5 and arr[1, 0] == 3.0
+    assert gt[0] == 12
+
+
+def test_zero_filled_emodnet_takes_etopo(monkeypatch, tmp_path):
+    pytest.importorskip("osgeo")
+    p = tmp_path / "e.tif"
+    _write_tif(p, numpy.zeros((2, 4), numpy.float32))
+    monkeypatch.setattr(SEAF, "_emodnet",
+                        lambda lat, lon: SEAF._read_emodnet(str(p)))
+    et = numpy.full((4, 4), -30.0, numpy.float32)
+    monkeypatch.setattr(DEPTH, "_grid",
+                        lambda lat, lon, consequence="": (et, (11.5, 54.5,
+                                                               13.5, 56.5)))
+    out = SEAF.survey(55, 12, numpy.array([55.75, 55.25]),
+                      numpy.array([12.25, 12.75]))
+    assert out.tolist() == [[-30.0, -30.0], [-30.0, -30.0]]
