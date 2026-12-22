@@ -150,3 +150,21 @@ def test_sharp_land_with_a_snowfield_is_not_judged(cands):
     im.paste((250, 250, 250), (0, 0, SIZE, SIZE * 5 // 8))
     assert IMG._sharper_texture(BOX, 15, IMG.providers_dict["T"], im, LAND) is None
     assert not cands
+
+
+@pytest.mark.parametrize("no_data,noted", [(False, True), (True, False)])
+def test_failed_candidate_download_is_noted(cands, monkeypatch, no_data,
+                                            noted):
+    """#241: a candidate whose pieces could not be downloaded is left out,
+    and the texture's choice says so; a 404 (no imagery there) is not a
+    failure."""
+    def piece(zl, x, y, provider, session, report=None, fallback=True,
+              max_down_sample=None):
+        if report is not None:
+            report.missed(no_data)
+        return (0, Image.new("RGB", (SIZE // 16,) * 2, "white"))
+    monkeypatch.setattr(IMG, "get_wmts_image", piece)
+    fails = set()
+    assert IMG._sharper_texture(BOX, 15, IMG.providers_dict["T"],
+                                soft(SIZE), LAND, fails) is None
+    assert (fails == {"sharpest"}) is noted

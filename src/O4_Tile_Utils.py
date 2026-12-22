@@ -338,6 +338,7 @@ def build_tile(tile, white_retry_follows=False):
     IMG.shared_imgs.pop(tile_coords, None)
     IMG.sharper_imgs.pop(tile_coords, None)
     IMG.watermark_imgs.pop(tile_coords, None)
+    IMG.choice_fails.pop(tile_coords, None)
     # set again by this step's DSF build, before any conversion (#181)
     CF.inland_water.pop(tile_coords, None)
     CF.all_water.pop(tile_coords, None)
@@ -413,6 +414,7 @@ def build_tile(tile, white_retry_follows=False):
     _note_grey_pieces(tile, IMG.grey_pieces.get(tile_coords, {}))
     _note_sharper_imagery(tile, IMG.sharper_imgs.get(tile_coords, {}))
     _note_watermarks(tile, IMG.watermark_imgs.pop(tile_coords, {}))
+    _note_choice_fails(tile, IMG.choice_fails.pop(tile_coords, {}))
     CF.inland_water.pop(tile_coords, None)  # up to ~100 MB for a large tile
     CF.all_water.pop(tile_coords, None)
     CF.max_altitude.pop(tile_coords, None)
@@ -1148,6 +1150,22 @@ def _note_watermarks(tile, marks):
         len(marks), "texture(s) of tile",
         FNAMES.short_latlon(tile.lat, tile.lon),
         "were removed (remove_watermarks), e.g.", sorted(marks)[0] + ".",
+    )
+
+
+def _note_choice_fails(tile, fails):
+    """One logged NOTE for the textures whose snow_free or sharpest
+    choice could not compare a candidate whose download failed ({file
+    name: set of choices}, IMG.choice_fails, #241): they kept what the
+    others gave; fetching them again (refetch) decides them anew."""
+    if not fails:
+        return
+    kinds = sorted(set().union(*fails.values()))
+    UI.lvprint(
+        0, "   NOTE:", len(fails), "texture(s) of tile",
+        FNAMES.short_latlon(tile.lat, tile.lon), "could not compare every",
+        "candidate for", " and ".join(kinds), "(a download failed), e.g.",
+        sorted(fails)[0] + ".",
     )
 
 
