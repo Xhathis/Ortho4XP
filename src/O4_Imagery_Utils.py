@@ -1,13 +1,15 @@
 import ast
 import io
+import json
 import os
 import queue
 import random
+import shutil
 import subprocess
 import sys
 import threading
 import time
-from math import ceil, gcd, log, pi, tan
+from math import ceil, floor, gcd, log, pi, tan
 from pathlib import Path
 
 import numpy
@@ -262,6 +264,23 @@ snow_seen = {}
 # channel at 128 px (the same capture), Arc@ and BI by 22-71.
 COVER_SAME = 8.0
 snow_region_lock = threading.Lock()
+# #236: a texture across a tile border is downloaded by each tile into its
+# own folder, and what its JPG gets (the snow regions of #203, the water
+# and land of the tile's mesh) depends on the tile: the texture south of
+# the ENRA reservoir, 16544_35488 across 15.0 E, was Arc whole in +66+014
+# (its western neighbour, there only, was swapped) and GO2 with snow in
+# +66+015, a straight seam along the tile border. A tile now takes such a
+# texture's JPG from a neighbour that finished it under the same rules
+# (IMAGERY_RULES and the settings acting at download, rules_tag), so both
+# tiles show one picture; a batch never runs step 3 of two neighbours at
+# once (O4_Tile_Utils), so the first one's JPG is final when the second
+# looks. Raise IMAGERY_RULES with any change to what a JPG holds: older
+# JPGs are then not shared.
+IMAGERY_RULES = 236
+# {tile coords: {file name: (neighbour coords, attrs)}}: this run's
+# textures taken from a neighbour; the snow regions count their choice but
+# never fetch them again.
+shared_imgs = {}
 
 # #180: every texture's colour is drawn toward one reference at a coarse
 # scale (O4_Colour_Field): GO2 textures of one tile differ in tint and
@@ -2045,7 +2064,7 @@ def winter_blue(image):
 
 
 def snow_regions(textures, swapped, order=None, joiners=frozenset(),
-                 light=frozenset()):
+                 light=frozenset(), fixed=frozenset()):
     """[(file name, provider code)]: the textures to fetch again so that
     each group of adjacent snowy textures has one provider (#203).
     textures: {file name: (til_x, til_y, zoomlevel, provider code)}, the
@@ -2057,7 +2076,9 @@ def snow_regions(textures, swapped, order=None, joiners=frozenset(),
     one to the next, but make no group and link none: the first group
     that reaches one takes it. light (#235, in textures too) join a group
     with swaps only when they share an edge with one of its textures, and
-    reach none beyond."""
+    reach none beyond. fixed (#236, in textures and swapped too): taken
+    from a neighbour tile, never fetched again; their group takes their
+    code (the most common of them)."""
     order = list(imagery_fallback if order is None else order)
     where = {(zl, prov, x, y): name
              for (name, (x, y, zl, prov)) in textures.items()}
@@ -2084,6 +2105,10 @@ def snow_regions(textures, swapped, order=None, joiners=frozenset(),
         codes = [swapped[where[k]] for k in group if where[k] in swapped]
         if not codes:
             continue
+        # the neighbour tile's part of the region decided already (#236):
+        # another code here would only move the seam into this tile
+        codes = [swapped[where[k]] for k in group
+                 if where[k] in fixed] or codes
         target = max(set(codes), key=lambda c: (
             codes.count(c), -(order.index(c) if c in order else len(order))))
         names = [where[k] for k in group]
@@ -2107,7 +2132,7 @@ def snow_regions(textures, swapped, order=None, joiners=frozenset(),
                     done.add(nxt)
                     names.append(where[nxt])
         jobs += [(n, target) for n in sorted(names)
-                 if swapped.get(n) != target]
+                 if swapped.get(n) != target and n not in fixed]
     return jobs
 
 
@@ -2297,12 +2322,18 @@ def snow_free_regions(tile, workers=1):
     sharper = sharper_imgs.get(tile_coords, {})
     snowy = {n: r for (n, r) in seen.items() if n not in sharper
              and (r.get("snowy", True) or r.get("blue") or r.get("light"))}
-    jobs = snow_regions({n: r["attrs"] for (n, r) in snowy.items()},
-                        snow_free_imgs.get(tile_coords, {}),
+    # #236: the swapped textures taken from a neighbour tile give their
+    # groups the neighbour's provider; they stay as they are
+    swaps = snow_free_imgs.get(tile_coords, {})
+    fixed = {n: a for (n, (_, a)) in shared_imgs.get(tile_coords, {}).items()
+             if n in swaps and n not in seen}
+    jobs = snow_regions({n: r["attrs"] for (n, r) in snowy.items()} | fixed,
+                        swaps,
                         joiners={n for (n, r) in snowy.items()
                                  if r.get("blue")},
                         light={n for (n, r) in snowy.items()
-                               if r.get("light") and not r.get("blue")})
+                               if r.get("light") and not r.get("blue")},
+                        fixed=set(fixed))
     total = 0
     if jobs:
         UI.vprint(1, f"-> Snow regions: {len(jobs)} texture(s) asked from "
@@ -2343,13 +2374,15 @@ def snow_free_regions(tile, workers=1):
         tried = {n for (n, _) in jobs}
         again = {n: seen[n] for n in set(snowy) - tried} | {
             n: seen[n] for n in followed}
-        more = snow_regions({n: r["attrs"] for (n, r) in again.items()},
+        more = snow_regions({n: r["attrs"] for (n, r) in again.items()}
+                            | fixed,
                             snow_free_imgs.get(tile_coords, {}),
                             joiners={n for (n, r) in again.items()
                                      if r.get("blue") and n not in followed},
                             light={n for (n, r) in again.items()
                                    if r.get("light") and not r.get("blue")
-                                   and n not in followed})
+                                   and n not in followed},
+                            fixed=set(fixed))
         if more:
             joined = _run_jobs(
                 lambda n, c: _join_snow_region(tile_coords, n, seen[n], c),
@@ -3476,6 +3509,97 @@ def download_jpeg_ortho(
 ################################################################################
 
 ################################################################################
+def rules_tag():
+    """What a JPG made now is made under (#236): IMAGERY_RULES and the
+    settings that act at download (those acting at conversion, such as
+    colour_field or remove_watermarks, leave the JPG as it is)."""
+    return json.dumps([
+        IMAGERY_RULES, bool(snow_free_imagery), bool(grey_placeholders),
+        bool(sharpest_imagery),
+        list(sharpest_candidates) if sharpest_imagery else [],
+        list(imagery_fallback)])
+
+
+def texture_tiles(til_x_left, til_y_top, zoomlevel):
+    """[(lat, lon)] of the 1 x 1 degree tiles texture's area lies in."""
+    (lat_top, lon_left) = GEO.gtile_to_wgs84(til_x_left, til_y_top, zoomlevel)
+    (lat_bot, lon_right) = GEO.gtile_to_wgs84(til_x_left + 16, til_y_top + 16,
+                                              zoomlevel)
+    eps = 1e-9  # a texture edge on a tile edge reaches no further
+    return [(lat, lon)
+            for lat in range(floor(lat_bot + eps), floor(lat_top - eps) + 1)
+            for lon in range(floor(lon_left + eps), floor(lon_right - eps) + 1)]
+
+
+def _restore_entry(tile_coords, file_name, entry):
+    """This run's notes for texture file_name as its imagery record entry
+    (O4_Tile_Utils.imagery_entries) gives them."""
+    for (key, d, conv) in (("fallback", fallback_imgs, list),
+                           ("coarse", coarse_imgs, int),
+                           ("snow_free", snow_free_imgs, str),
+                           ("snow_pieces", snow_free_pieces, dict),
+                           ("grey_pieces", grey_pieces, dict),
+                           ("sharper", sharper_imgs, str)):
+        if key in entry:
+            d.setdefault(tile_coords, {})[file_name] = conv(entry[key])
+
+
+def shared_from_neighbour(tile, file_dir, file_name, attrs):
+    """Copy texture file_name's JPG into file_dir from a neighbour tile that
+    finished it under this run's rules_tag (#236), with its record entry.
+    Returns that tile's coords, or None (then it is downloaded)."""
+    (til_x_left, til_y_top, zoomlevel, provider_code) = attrs
+    provider = providers_dict[provider_code]
+    key = os.path.splitext(file_name)[0]
+    tag = rules_tag()
+    own = os.path.normcase(os.path.abspath(file_dir))
+    for (lat, lon) in texture_tiles(til_x_left, til_y_top, zoomlevel):
+        if (lat, lon) == (tile.lat, tile.lon):
+            continue
+        n_dir = FNAMES.jpeg_file_dir_from_attributes(lat, lon, zoomlevel,
+                                                     provider)
+        if os.path.normcase(os.path.abspath(n_dir)) == own:
+            continue  # one folder for both (a "grouped" provider)
+        src = os.path.join(n_dir, file_name)
+        record = FNAMES.imagery_record_file(
+            FNAMES.build_dir(lat, lon, getattr(tile, "custom_build_dir", "")),
+            lat, lon)
+        try:
+            with open(record, encoding="utf-8") as f:
+                rec = json.load(f)
+            # the record covers this JPG only if written after it: a run
+            # that stopped or is still going wrote none, or an older one
+            if (rec.get("rules", {}).get(key) != tag
+                    or os.path.getmtime(src) > os.path.getmtime(record)):
+                continue
+            entry = rec.get("textures", {}).get(key, {})
+            if not isinstance(entry, dict):
+                continue
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        out_file = os.path.join(file_dir, file_name)
+        tmp_file = FNAMES.temp_path_for(out_file)
+        try:
+            os.makedirs(file_dir, exist_ok=True)
+            shutil.copyfile(src, tmp_file)
+            FNAMES.finish_temp_file(tmp_file, out_file)
+        except OSError:
+            try:
+                os.remove(tmp_file)
+            except OSError:
+                pass
+            continue
+        tile_coords = FNAMES.short_latlon(tile.lat, tile.lon)
+        n_coords = FNAMES.short_latlon(lat, lon)
+        with snow_region_lock:
+            _restore_entry(tile_coords, file_name, entry)
+            shared_imgs.setdefault(tile_coords, {})[file_name] = (
+                n_coords, tuple(attrs))
+            downloaded_imgs.setdefault(tile_coords, set()).add(file_name)
+        return n_coords
+    return None
+
+
 def build_jpeg_ortho(
     tile, til_x_left, til_y_top, zoomlevel, provider_code, out_file_name=""
 ):
@@ -3610,6 +3734,12 @@ def build_jpeg_ortho(
             tile.lat, tile.lon, zoomlevel, providers_dict[provider_code]
         )
         if not os.path.isfile(os.path.join(file_dir, file_name)):
+            shared = shared_from_neighbour(tile, file_dir, file_name,
+                                           texture_attributes)
+            if shared:
+                UI.vprint(1, f"   Orthophoto {file_name} taken from tile "
+                             f"{shared}, which shares it.")
+                return 1
             UI.vprint(1, "   Downloading missing orthophoto " + file_name)
             if not download_jpeg_ortho(
                 file_dir, file_name, *texture_attributes,

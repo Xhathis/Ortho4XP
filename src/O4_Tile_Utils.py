@@ -335,6 +335,7 @@ def build_tile(tile, white_retry_follows=False):
     IMG.snow_free_pieces.pop(tile_coords, None)
     IMG.grey_pieces.pop(tile_coords, None)
     IMG.snow_seen.pop(tile_coords, None)
+    IMG.shared_imgs.pop(tile_coords, None)
     IMG.sharper_imgs.pop(tile_coords, None)
     IMG.watermark_imgs.pop(tile_coords, None)
     # set again by this step's DSF build, before any conversion (#181)
@@ -401,7 +402,7 @@ def build_tile(tile, white_retry_follows=False):
             elif dico_conv_progress["done"] >= 1:
                 UI.vprint(1, " *DDS conversion of textures completed.")
     # also after a stop: the JPGs written so far are reused by the rerun
-    record_imagery(tile, tile_coords)
+    record_imagery(tile, tile_coords, final=not UI.red_flag)
     if UI.red_flag:
         UI.exit_message_and_bottom_line()
         return 0
@@ -992,31 +993,54 @@ def merge_imagery_record(old, entries):
     return textures
 
 
-def record_imagery(tile, tile_coords):
+def merge_rules(old, names, tag, final, white=()):
+    """The record's "rules" after this run (#236): {texture: rules_tag of
+    its JPG}. A texture downloaded in a finished run gets this run's tag;
+    after a stop, or when it came back partly white, its JPG may not be
+    final, so it has none (a neighbour then downloads its own). The
+    others keep theirs (their JPG was reused)."""
+    rules = {k: v for (k, v) in old.items() if isinstance(v, str)}
+    for name in names:
+        key = os.path.splitext(name)[0]
+        if final and name not in white:
+            rules[key] = tag
+        else:
+            rules.pop(key, None)
+    return rules
+
+
+def record_imagery(tile, tile_coords, final=True):
     """Update the tile's imagery record (FNAMES.imagery_record_file, #185):
     the logs only counted the textures with fallback pieces, and those
     pieces are kept in the JPG, so a provider change (Arc@ before Arc,
-    USGS) had to download whole tiles again. A write failure is only a
+    USGS) had to download whole tiles again. final: the run's downloads
+    ended without a stop (merge_rules). A write failure is only a
     WARNING: the tile itself is fine."""
     entries = imagery_entries(tile_coords)
     if not entries:
         return
     path = FNAMES.imagery_record_file(tile.build_dir, tile.lat, tile.lon)
     old = {}
+    old_rules = {}
     try:
         with open(path, encoding="utf-8") as f:
-            old = dict(json.load(f).get("textures", {}))
+            rec = json.load(f)
+        old = dict(rec.get("textures", {}))
+        old_rules = dict(rec.get("rules", {}))
     except FileNotFoundError:
         pass
     except (OSError, ValueError, AttributeError, TypeError):
         UI.lvprint(1, "WARNING: unreadable imagery record", path,
                    "- it is written again from this run's textures.")
     textures = merge_imagery_record(old, entries)
+    rules = merge_rules(old_rules, IMG.downloaded_imgs.get(tile_coords, ()),
+                        IMG.rules_tag(), final,
+                        IMG.incomplete_imgs.get(tile_coords, ()))
     tmp = FNAMES.temp_path_for(path)
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "textures": textures}, f, indent=1,
-                      sort_keys=True)
+            json.dump({"version": 1, "textures": textures, "rules": rules},
+                      f, indent=1, sort_keys=True)
         os.replace(tmp, path)
     except OSError as e:
         UI.lvprint(1, "WARNING: could not write the imagery record", path,
@@ -1166,6 +1190,17 @@ def _run_in_background(fn):
 
     threading.Thread(target=run, daemon=True).start()
     return out
+
+
+class _NeighbourGate:
+    """Lets a tile start step 3 only while none of its 8 neighbours runs
+    it (#236). running: {(lat, lon)} of the tiles in that phase now."""
+
+    def __init__(self, running):
+        self.running = set(running)
+
+    def can_start(self, lat, lon):
+        return not any(n in self.running for n in _neighbours(lat, lon))
 
 
 def _next_startable(pending, *gates):
@@ -1849,13 +1884,22 @@ def _run_batch_phases(
     img_phase = next((k for (k, (_, flags, _)) in enumerate(phases)
                       if flags[3]), None) if igate else None
 
+    # The phase with step 3: two neighbours never run it at once (#236),
+    # so that the one started second finds the first's border textures
+    # final and takes them (IMG.shared_from_neighbour).
+    tex_phase = next((k for (k, (_, flags, _)) in enumerate(phases)
+                      if flags[3]), None)
+
     def next_tile(p):
         g = igate if p == img_phase else None
+        busy = _NeighbourGate(
+            {(info[1], info[2]) for info in running.values()
+             if info[0] == p}) if p == tex_phase else None
         if p == 0:
-            return _next_startable(queues[0], gate, g)
+            return _next_startable(queues[0], gate, g, busy)
         for (i, (lat, lon)) in enumerate(queues[p]):
-            if _phase2_ready(lat, lon, in_batch, ended1) and (
-                    g is None or g.can_start(lat, lon)):
+            if _phase2_ready(lat, lon, in_batch, ended1) and all(
+                    x is None or x.can_start(lat, lon) for x in (g, busy)):
                 return i
         return None
 
