@@ -723,6 +723,42 @@ def sea_ortho_dico(tile, dico_customzl):
     return zone_list_to_ortho_dico(tile, airport_cover=False)
 
 
+def merge_pool_twins(node_icoords, node_pool, node_types, tri_idx,
+                     tri_types):
+    """(tri_idx, tri_types, nbr_tris, twins): the triangles with each node
+    replaced by the one node of its point in the pools.
+
+    Two mesh nodes closer than a pool step (16 bits over the pool: cm to
+    dm) are one DSF point in each terrain they are in (node_hash), the
+    node that came first in that terrain. A land texture and the sea or a
+    lake beside could keep different ones, each with its own height, and
+    the sliver between them was dropped as reduced to nothing: a crack
+    (+62-050: 98.8 m at a fjord cliff on the tile border; +66+014 7.6 m
+    at a lake shore; 33 places over 1 m in +55+012). Now one node per
+    point for every terrain, a water node first (lakes and the sea stay
+    flat); triangles left with two equal nodes go (#242). node_icoords:
+    the nodes' pool coordinates (5 per node), node_pool: node -> pool,
+    node_types: the water bits of recut_water_tris."""
+    n = len(node_types)
+    ic = numpy.asarray(node_icoords[:5 * n]).reshape(-1, 5)
+    pool = numpy.fromiter((node_pool[i] for i in range(n)), numpy.int64, n)
+    key = (pool << 32) | (ic[:, 0].astype(numpy.int64) << 16) | ic[:, 1]
+    water = (numpy.asarray(node_types) & 6) != 0
+    order = numpy.lexsort((numpy.arange(n), ~water, key))
+    k = key[order]
+    first = numpy.r_[True, k[1:] != k[:-1]]
+    twins = int(n - first.sum())
+    if not twins:
+        return (tri_idx, tri_types, len(tri_types), 0)
+    canon = numpy.empty(n, numpy.int64)
+    canon[order] = order[first][numpy.cumsum(first) - 1]
+    t = canon[numpy.asarray(tri_idx)].reshape(-1, 3)
+    keep = (t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 2] != t[:, 0])
+    tri_idx = t[keep].ravel().astype(numpy.asarray(tri_idx).dtype)
+    tri_types = numpy.asarray(tri_types)[keep]
+    return (tri_idx, tri_types, len(tri_types), twins)
+
+
 def build_dsf(tile, download_queue):
 
     
@@ -863,6 +899,11 @@ def build_dsf(tile, download_queue):
     node_icoords[4::5] = numpy.round(
         (1 - tile.normal_map_strength * node_coords[4::5]) / 2 * 65535
     )
+    (tri_idx, tri_types, nbr_tris, twins) = merge_pool_twins(
+        node_icoords, idx_node_to_idx_pool, node_types, tri_idx, tri_types)
+    if twins:
+        UI.vprint(1, "   ", twins, "mesh node(s) a pool step from another",
+                  "now one point for all their terrains.")
     node_icoords = array.array("H", node_icoords)
 
     
