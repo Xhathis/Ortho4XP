@@ -247,3 +247,21 @@ def test_set_inland_water_keeps_max_altitude(monkeypatch):
     nc[2::5] = [1.0, 34.0, -2.0]
     CF.set_inland_water("k", nc, [0, 1, 2], [0])
     assert CF.max_altitude["k"] == 34.0
+
+
+@pytest.mark.parametrize("no_data,noted", [(False, True), (True, False)])
+def test_failed_candidate_download_is_noted(monkeypatch, no_data, noted):
+    """#241: as in sharpest_imagery, a failed download (not a 404) of a
+    candidate is told from "no candidate with less snow"."""
+    def texture(tilbox, zl, provider, progress=None, report=None):
+        if report is not None:
+            report.missed(no_data)
+        return (0, Image.new("RGB", (256, 256), "white"))
+    monkeypatch.setattr(IMG, "build_texture_from_tilbox", texture)
+    monkeypatch.setattr(IMG, "providers_dict", {
+        c: {"code": c, "grid_type": "webmercator"} for c in ("T", "A")})
+    monkeypatch.setattr(IMG, "imagery_fallback", ["A"])
+    fails = set()
+    assert IMG._snow_free_texture(BOX, 16, IMG.providers_dict["T"],
+                                  textured(SNOW), fails) is None
+    assert (fails == {"snow_free"}) is noted

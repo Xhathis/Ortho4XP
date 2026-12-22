@@ -166,6 +166,11 @@ SHARP_WHITE_MAX = 0.5
 # (0.03 let Arc@ bring snow patches into +65+015, 2026-12-13)
 # {tile coords: {file name: provider code}} (#189)
 sharper_imgs = {}
+# {tile coords: {file name: set of choices}}: textures whose snow_free or
+# sharpest choice could not compare a candidate, its download failed (not
+# "no data") (#241). They keep what the other candidates gave, and with
+# #236 the neighbour copies that; the NOTE tells it from "no better one".
+choice_fails = {}
 SNOW_MIN = 0.08
 SNOW_GAIN = 0.08
 # A texture with less snow than SNOW_MIN but this much or more, beside a
@@ -1984,14 +1989,17 @@ def less_snow(own_snow, alt_snow):
     return own_snow >= SNOW_MIN and own_snow - alt_snow >= SNOW_GAIN
 
 
-def _snow_free_texture(tilbox, zoomlevel, provider, own_image):
+def _snow_free_texture(tilbox, zoomlevel, provider, own_image, fails=None):
     """(code, image) of the same texture from an imagery_fallback provider
     with clearly less snow than own_image, or None (#178).
 
     A preview two levels lower (a sixteenth of the pieces) rules out most
     candidates cheaply; the whole texture must then confirm it at the
     asked level: no lower level enlarged (report.down_sample 0) and real
-    detail (mean, ENLARGED_DETAIL or more)."""
+    detail (mean, ENLARGED_DETAIL or more). fails (a set) gets
+    "snow_free" when a candidate's download failed (#241)."""
+    if fails is None:
+        fails = set()
     own_snow = snow_share(own_image)
     if own_snow < SNOW_MIN:
         return None
@@ -2010,10 +2018,14 @@ def _snow_free_texture(tilbox, zoomlevel, provider, own_image):
             continue
         prev_snow = 0.0
         if zoomlevel >= 2 and not (x0 % 4 or y0 % 4 or (x1 - x0) % 4):
+            prep = ImageryReport()
             (ok, prev) = build_texture_from_tilbox(
-                (x0 // 4, y0 // 4, x1 // 4, y1 // 4), zoomlevel - 2, alt)
+                (x0 // 4, y0 // 4, x1 // 4, y1 // 4), zoomlevel - 2, alt,
+                report=prep)
             if UI.red_flag:
                 return None
+            if not ok and prep.failed:
+                fails.add("snow_free")
             prev_snow = snow_share(prev) if ok else 1.0
             if not ok or not less_snow(own_snow, prev_snow):
                 continue
@@ -2031,6 +2043,8 @@ def _snow_free_texture(tilbox, zoomlevel, provider, own_image):
                                                 report=report)
         if UI.red_flag:
             return None
+        if not ok and report.failed:
+            fails.add("snow_free")
         dc = _detail_and_contrast(image)
         if (ok and report.down_sample == 0 and dc
                 and dc[0] >= ENLARGED_DETAIL
@@ -2438,10 +2452,14 @@ def sharpness_land(own_image, land):
     return (land, d_own, own_land)
 
 
-def _sharper_texture(tilbox, zoomlevel, provider, own_image, land):
+def _sharper_texture(tilbox, zoomlevel, provider, own_image, land,
+                     fails=None):
     """(code, image) of the same texture from a sharpest_candidates
     provider whose land is clearly sharper than own_image's, or None
-    (#189). land: 16 x 16 bool, the texture's land pieces."""
+    (#189). land: 16 x 16 bool, the texture's land pieces. fails (a set)
+    gets "sharpest" when a candidate's download failed (#241)."""
+    if fails is None:
+        fails = set()
     judged = sharpness_land(own_image, land)
     if judged is None:
         return None
@@ -2455,7 +2473,8 @@ def _sharper_texture(tilbox, zoomlevel, provider, own_image, land):
     own_snow = snow_share(own_image)
     with requests.Session() as session:
         scored = _sharpness_scores(tilbox, zoomlevel, provider, own_image,
-                                   d_own, picks, size, own_snow, session)
+                                   d_own, picks, size, own_snow, session,
+                                   fails)
     if scored is None:
         return None
     for (_, _, code, alt) in sorted(scored):
@@ -2464,6 +2483,8 @@ def _sharper_texture(tilbox, zoomlevel, provider, own_image, land):
                                                 report=report)
         if UI.red_flag:
             return None
+        if not ok and report.failed:
+            fails.add("sharpest")
         if not ok or report.down_sample:
             continue
         d = float(numpy.median(piece_details(image)[land]))
@@ -2474,7 +2495,7 @@ def _sharper_texture(tilbox, zoomlevel, provider, own_image, land):
 
 
 def _sharpness_scores(tilbox, zoomlevel, provider, own_image, d_own, picks,
-                      size, own_snow, session):
+                      size, own_snow, session, fails=None):
     """[(-ratio, order, code, provider)] of the sharpest_candidates whose
     sample pieces are SHARP_GAIN times sharper with no more snow; None
     after a stop."""
@@ -2491,12 +2512,15 @@ def _sharpness_scores(tilbox, zoomlevel, provider, own_image, d_own, picks,
         ratios = []
         snow = []
         for (j, i) in picks:
+            prep = ImageryReport()
             (ok, piece) = get_wmts_image(zoomlevel, x0 + i, y0 + j, alt,
-                                         session, fallback=False,
-                                         max_down_sample=0)
+                                         session, report=prep,
+                                         fallback=False, max_down_sample=0)
             if UI.red_flag:
                 return None
             if not ok:
+                if prep.failed and fails is not None:
+                    fails.add("sharpest")
                 break
             if piece.size[0] != size:
                 piece = piece.resize((size, size), Image.Resampling.BICUBIC)
@@ -3400,6 +3424,7 @@ def download_jpeg_ortho(
                                 land_too=not snow_possible(tile_coords))
             if used:
                 grey_pieces.setdefault(tile_coords, {})[file_name] = used
+        fails = set()  # choices a failed candidate download left (#241)
         if (snow_free_imagery and success and not UI.red_flag
                 and snow_possible(tile_coords)):
             own_snow = snow_share(big_image)
@@ -3408,7 +3433,7 @@ def download_jpeg_ortho(
             blue = (own_snow < SNOW_MIN and super_resol_factor == 1
                     and winter_blue(big_image))
             alt = _snow_free_texture(tilbox_mod, zoomlevel + zoom_shift,
-                                     provider, big_image)
+                                     provider, big_image, fails)
             if alt:
                 # The whole texture is the other provider's now: what the
                 # own provider's pieces lacked no longer matters.
@@ -3437,12 +3462,14 @@ def download_jpeg_ortho(
             alt = _sharper_texture(
                 tilbox_mod, zoomlevel + zoom_shift, provider, big_image,
                 land_pieces(tile_coords, tilbox_mod[0], tilbox_mod[1],
-                            zoomlevel + zoom_shift))
+                            zoomlevel + zoom_shift), fails)
             if alt:
                 (code, big_image) = alt
                 report = ImageryReport()
                 grey_pieces.get(tile_coords, {}).pop(file_name, None)
                 sharper_imgs.setdefault(tile_coords, {})[file_name] = code
+        if fails and not UI.red_flag:
+            choice_fails.setdefault(tile_coords, {})[file_name] = fails
     # if not we are in the world of epsg:3857 bboxes
     else:
         [latmax, lonmin] = GEO.gtile_to_wgs84(til_x_left, til_y_top, zoomlevel)
