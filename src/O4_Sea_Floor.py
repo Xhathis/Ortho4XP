@@ -15,13 +15,16 @@ ratio as 1 everywhere: open ocean waves up to every beach.
 
 With sea_bathymetry on, the raster's sea cells take the measured depth:
 EMODnet's DTM (3.75", about 115 m; European seas, the North Atlantic to
-70.5 W, Iceland, Greenland; read from its WCS per tile and kept as
+70.5 W, Iceland, East Greenland; read from its WCS per tile and kept as
 Elevation_data/<block>/<tile>_EMOD.tif) where it has a value, NOAA ETOPO
 2022 15" (O4_Sea_Depth) elsewhere. EMODnet's grid reaches the Caribbean
 too, but there it is GEBCO's smooth fill with few surveys (+18-065: 200 m
 holes on a 40 m bank, a straight survey edge at Anegada), while ETOPO has
 NOAA's coastal surveys of Puerto Rico and the Virgin Islands: EMODnet is
-used from EMOD_MIN_LAT north only. Depths stop at
+used from EMOD_MIN_LAT north only. Where EMODnet has no data its WCS
+answers 0.0, not a no-data value (#238: the extracts of Nuuk, Disko Bay
+and the Gulf of Maine were all zeros, so they took no survey at all):
+an exact 0 is read as no data and ETOPO fills it. Depths stop at
 DEPTH_CAP, the deepest Laminar's rasters hold. The fetch ratio follows
 Laminar's rule from that depth. Changes the DSF only (step 3); the
 textures are untouched.
@@ -138,9 +141,17 @@ def _fetch_emodnet(lat, lon, session=None):
 
 def _read_emodnet(path):
     ds = gdal.Open(path)
-    arr = ds.GetRasterBand(1).ReadAsArray().astype(numpy.float32)
+    band = ds.GetRasterBand(1)
+    arr = band.ReadAsArray().astype(numpy.float32)
+    nodata = band.GetNoDataValue()
     gt = ds.GetGeoTransform()
     ds = None
+    # EMODnet's WCS fills what it has no data for with 0.0 (#238); a
+    # measured floor is never exactly at mean sea level, and its land
+    # cells take ETOPO's land just as well
+    arr[arr == 0] = numpy.nan
+    if nodata is not None:
+        arr[arr == nodata] = numpy.nan
     return (arr, gt)
 
 
