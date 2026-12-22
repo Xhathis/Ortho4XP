@@ -156,6 +156,12 @@ def _tif_bytes(array, bounds=(0, 0, 1, 1)):
     return bytes(data)
 
 
+def _shape(px):
+    """(rows, columns) of a WCS answer of px (a size or (width, height))."""
+    (w, h) = px if isinstance(px, tuple) else (px, px)
+    return (h, w)
+
+
 def test_kartverket_outside_norway(monkeypatch):
     """Outside Norway the WCS answers 0: the probes on the HGT's land
     find nothing, no piece is fetched."""
@@ -163,7 +169,7 @@ def test_kartverket_outside_norway(monkeypatch):
 
     def chunk(b, px, session):
         asked.append(px)
-        return _tif_bytes(numpy.zeros((px, px)))
+        return _tif_bytes(numpy.zeros(_shape(px)))
     monkeypatch.setattr(BEST, "_nhm_chunk", chunk)
     view = numpy.full((N, N), 300.0, numpy.float32)
     b = (LON, LAT, LON + 1, LAT + 1)
@@ -173,8 +179,8 @@ def test_kartverket_outside_norway(monkeypatch):
 
 def test_kartverket_zero_on_land_is_no_data(monkeypatch):
     def chunk(b, px, session):
-        a = numpy.full((px, px), 400.0)
-        if px > 8 and b[0] >= LON + 0.5:  # the east half: "outside Norway"
+        a = numpy.full(_shape(px), 400.0)
+        if a.shape[0] > 8 and b[0] >= LON + 0.5:  # the east half: "outside Norway"
             a[:] = 0
         return _tif_bytes(a, b)
     monkeypatch.setattr(BEST, "_nhm_chunk", chunk)
@@ -332,3 +338,86 @@ def test_nhm_chunk_gives_up_without_a_last_wait(monkeypatch):
     with pytest.raises(RuntimeError, match="HTTP 504"):
         BEST._nhm_chunk((6, 61, 6.125, 61.125), 8, s)
     assert s.calls == BEST.NHM_TRIES and len(waits) == BEST.NHM_TRIES - 1
+
+
+# --- #237: neighbours share their edge samples ------------------------------
+def _terrain(lon, lat):
+    """A hilly surface over all tiles: steep enough that half a cell's
+    average differs from the whole cell's."""
+    return (500 + 300 * numpy.sin(lon * 40) * numpy.cos(lat * 35)
+            + 80 * numpy.sin(lon * 170 + lat * 90))
+
+
+def _wcs(asked=None):
+    """A WCS stand-in: _terrain at the pixel centres of the asked box."""
+    def chunk(b, px, session):
+        (h, w) = _shape(px)
+        if asked is not None:
+            asked.append((b, (w, h)))
+        lon = b[0] + (numpy.arange(w) + 0.5) * (b[2] - b[0]) / w
+        lat = b[3] - (numpy.arange(h) + 0.5) * (b[3] - b[1]) / h
+        return _tif_bytes(_terrain(lon[None, :], lat[:, None]), b)
+    return chunk
+
+
+def test_nhm_pieces_reach_beyond_the_tile_on_the_source_grid(monkeypatch):
+    monkeypatch.setattr(BEST, "NHM_PX", 16)
+    monkeypatch.setattr(BEST, "NHM_MARGIN_PX", 4)
+    pieces = BEST.nhm_pieces(LAT, LON)
+    src = 1 / (16 * BEST.NHM_SPLIT)  # source pixel, deg
+    m = 4 * src
+    assert len(pieces) == BEST.NHM_SPLIT ** 2
+    for (_, _, b, (w, h)) in pieces:
+        # every piece on the same pixel size, its corners on the grid
+        assert (b[2] - b[0]) / w == pytest.approx(src)
+        assert (b[3] - b[1]) / h == pytest.approx(src)
+        for v in b:
+            assert (v / src) == pytest.approx(round(v / src), abs=1e-6)
+    assert min(p[2][0] for p in pieces) == pytest.approx(LON - m)
+    assert max(p[2][2] for p in pieces) == pytest.approx(LON + 1 + m)
+    assert min(p[2][1] for p in pieces) == pytest.approx(LAT - m)
+    assert max(p[2][3] for p in pieces) == pytest.approx(LAT + 1 + m)
+
+
+@pytest.mark.parametrize("side", ["east", "north"])
+def test_kartverket_neighbours_agree_on_their_edge(monkeypatch, side):
+    """#237: ENRA's +66+014 and +66+015 Best files differed on 15.0 E by
+    4.7 m at p99: each averaged only its own half of the edge cells."""
+    monkeypatch.setattr(BEST, "_nhm_chunk", _wcs())
+    monkeypatch.setattr(BEST, "NHM_PX", 32)
+    (nx, ny) = (61, 61)
+    view = numpy.full((ny, nx), 300.0, numpy.float32)
+    (lat2, lon2) = (LAT, LON + 1) if side == "east" else (LAT + 1, LON)
+    a = BEST._read_kartverket(LAT, LON, ARCTIC._bounds(LAT, LON, nx, ny),
+                              nx, ny, view, None)
+    b = BEST._read_kartverket(lat2, lon2, ARCTIC._bounds(lat2, lon2, nx, ny),
+                              nx, ny, view, None)
+    (ea, eb) = (a[:, -1], b[:, 0]) if side == "east" else (a[0, :], b[-1, :])
+    assert numpy.isfinite(ea).all() and numpy.isfinite(eb).all()
+    assert numpy.abs(ea - eb).max() < 1e-3
+
+
+def test_old_best_file_is_made_again(world, monkeypatch):
+    made = []
+    real = BEST.make_tile
+
+    def make(lat, lon, hgt, session=None):
+        made.append((lat, lon))
+        return real(lat, lon, hgt)
+    monkeypatch.setattr(BEST, "READERS", {"Kartverket": _source(numpy.full((N, N), 123.0))})
+    monkeypatch.setattr(BEST, "sources_for", lambda lat, lon: ["Kartverket"])
+    monkeypatch.setattr(BEST, "make_tile", make)
+    path = BEST.tile_file(LAT, LON)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _tif(path, numpy.full((N, N), 7.0, numpy.float32),
+         (LON, LAT, LON + 1, LAT + 1))  # a file of before #237: no tag
+    assert BEST.file_rules(path) == 0
+    assert BEST.ensure(LAT, LON, world, info_only=True) == BEST.OK
+    assert made == []
+    assert BEST.ensure(LAT, LON, world) == BEST.OK
+    assert made == [(LAT, LON)]
+    assert BEST.file_rules(path) == BEST.BEST_RULES
+    assert gdal.Open(path).ReadAsArray()[50, 50] == pytest.approx(123)
+    # made by today's rules: kept
+    assert BEST.ensure(LAT, LON, world) == BEST.OK
+    assert made == [(LAT, LON)]

@@ -82,6 +82,17 @@ NHM_WCS = (
 # ~4 s.
 NHM_SPLIT = 8
 NHM_PX = 1350
+# #237: the grid has sample centres on the tile's edges, so an edge cell's
+# average reaches half a cell beyond the tile. Read only inside the tile,
+# each of two neighbours averaged its own half: ENRA's shared column at
+# 15.0 E differed by 4.7 m at p99 (rows 10-15 m). The outer pieces reach
+# NHM_MARGIN_PX source pixels (1/10800 deg each) beyond, on the source's
+# own grid, so both neighbours average the same pixels.
+NHM_MARGIN_PX = 16
+# raised with any change to what a Best file holds: an older file is made
+# again at the tile's next step 1
+BEST_RULES = 237
+BEST_TAG = "O4_BEST_RULES"
 # The service is down for minutes at times: on 2026-12-16 it answered 504
 # from 08:12 to at least 08:17, and the 2.5 min of waits of 5 tries cost two
 # tiles of the rebuild (+61+006, +66+015). 8 tries wait 14 min in all.
@@ -162,8 +173,9 @@ def _read_mrdem(lat, lon, bounds, nx, ny, view, session):
 
 def _nhm_chunk(b, px, session):
     """One WCS answer as a GeoTIFF's bytes (retried: the service answers
-    504 at times, for minutes)."""
-    url = NHM_WCS.format(*b, px, px)
+    504 at times, for minutes). px: the size, or (width, height)."""
+    (w, h) = px if isinstance(px, tuple) else (px, px)
+    url = NHM_WCS.format(*b, w, h)
     last = None
     for attempt in range(NHM_TRIES):
         try:
@@ -176,6 +188,25 @@ def _nhm_chunk(b, px, session):
         if attempt + 1 < NHM_TRIES:
             time.sleep(NHM_WAIT * (attempt + 1))
     raise RuntimeError("Kartverket WCS: {}".format(last))
+
+
+def nhm_pieces(lat, lon):
+    """[(i, j, bbox, (width, height))]: the WCS pieces of a tile, the
+    outer ones NHM_MARGIN_PX source pixels beyond its edges (#237)."""
+    step = 1 / NHM_SPLIT
+    m = NHM_MARGIN_PX / (NHM_PX * NHM_SPLIT)
+    last = NHM_SPLIT - 1
+    out = []
+    for i in range(NHM_SPLIT):
+        for j in range(NHM_SPLIT):
+            (w0, w1) = (m if j == 0 else 0, m if j == last else 0)
+            (s0, s1) = (m if i == 0 else 0, m if i == last else 0)
+            b = (lon + j * step - w0, lat + i * step - s0,
+                 lon + (j + 1) * step + w1, lat + (i + 1) * step + s1)
+            px = (NHM_PX + NHM_MARGIN_PX * ((j == 0) + (j == last)),
+                  NHM_PX + NHM_MARGIN_PX * ((i == 0) + (i == last)))
+            out.append((i, j, b, px))
+    return out
 
 
 def _read_kartverket(lat, lon, bounds, nx, ny, view, session):
@@ -200,15 +231,11 @@ def _read_kartverket(lat, lon, bounds, nx, ny, view, session):
     tmp = tempfile.mkdtemp(prefix="o4_nhm_")
     try:
         files = []
-        step = 1 / NHM_SPLIT
-        for i in range(NHM_SPLIT):
-            for j in range(NHM_SPLIT):
-                b = (lon + j * step, lat + i * step,
-                     lon + (j + 1) * step, lat + (i + 1) * step)
-                f = os.path.join(tmp, "{}_{}.tif".format(i, j))
-                with open(f, "wb") as out:
-                    out.write(_nhm_chunk(b, NHM_PX, session))
-                files.append(f)
+        for (i, j, b, px) in nhm_pieces(lat, lon):
+            f = os.path.join(tmp, "{}_{}.tif".format(i, j))
+            with open(f, "wb") as out:
+                out.write(_nhm_chunk(b, px, session))
+            files.append(f)
         vrt = gdal.BuildVRT("", files)
         a = _warp(vrt, bounds, nx, ny, "average")
         # The same without the 0s: on land a 0 is no data, and a cell on
@@ -388,6 +415,7 @@ def make_tile(lat, lon, hgt_file, session=None):
         ds.SetGeoTransform((bounds[0], 1 / (nx - 1), 0, bounds[3], 0,
                             -1 / (ny - 1)))
         ds.SetProjection(_wkt4326())
+        ds.SetMetadataItem(BEST_TAG, str(BEST_RULES))
         band = ds.GetRasterBand(1)
         band.SetNoDataValue(NODATA)
         band.WriteArray(out.astype(numpy.float32))
@@ -410,11 +438,24 @@ def _wkt4326():
     return srs.ExportToWkt()
 
 
+def file_rules(path):
+    """The BEST_RULES a Best file was made by (0: before #237 or
+    unreadable)."""
+    if not has_gdal:
+        return BEST_RULES  # nothing could make it again
+    try:
+        return int(gdal.Open(path).GetMetadataItem(BEST_TAG) or 0)
+    except (RuntimeError, ValueError, TypeError):
+        return 0
+
+
 def ensure(lat, lon, hgt_file, info_only=False):
     """OK if the tile's Best file is there (made now if needed),
     NO_COVERAGE if only Viewfinder has data for it, FAILED otherwise.
-    info_only never downloads."""
-    if os.path.isfile(tile_file(lat, lon)):
+    info_only never downloads. A file made by older rules (BEST_RULES) is
+    made again, unless info_only."""
+    if os.path.isfile(tile_file(lat, lon)) and (
+            info_only or file_rules(tile_file(lat, lon)) >= BEST_RULES):
         return OK
     if os.path.isfile(no_coverage_file(lat, lon)) or info_only:
         return NO_COVERAGE
