@@ -846,15 +846,22 @@ def km2_to_tile_area(km2, lat):
 
 
 ################################################################################
-def include_water(vector_map, tile):
-    large_lake_threshold = (
-        tile.max_area * 1e6 / (GEO.lat_to_m * GEO.lon_to_m(tile.lat + 0.5))
-    )
+def polygon_km2(pol, lat):
+    """Area in km2 of a polygon in tile-relative degrees (tile lat), at
+    its own latitude. At the tile's middle latitude, as it was, a lake
+    across a tile border had a different area in each tile: Uddjaure
+    (66.0 N) 204 km2 in +65+017 and 196 km2 in +66+017, so max_area (200)
+    masked it like the sea in one and not the other (#240)."""
+    if pol.is_empty:
+        return 0.0
+    return pol.area * GEO.lat_to_m * GEO.lon_to_m(lat + pol.centroid.y) / 1e6
 
+
+def include_water(vector_map, tile):
     def filter_large_lakes(pol, osmid, dicosmtags):
-        if pol.area < large_lake_threshold:
+        if polygon_km2(pol, tile.lat) < tile.max_area:
             return False
-        area = int(pol.area * GEO.lat_to_m * GEO.lon_to_m(tile.lat + 0.5) / 1e6)
+        area = int(polygon_km2(pol, tile.lat))
         if (osmid in dicosmtags) and ("name" in dicosmtags[osmid]):
             if dicosmtags[osmid]["name"] in good_imagery_list:
                 UI.vprint(
