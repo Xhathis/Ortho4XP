@@ -569,11 +569,19 @@ def _remove_meshes_after_batch(tile, built, not_built, do_dsf):
     if UI.cleaning_level <= 2 or not do_dsf or not built:
         return
     failed = {coords for (coords, _) in _real_failures(not_built)}
-    removed, kept = 0, []
+    in_batch = set(built)
+    removed, kept, kept_for_later = 0, [], []
     for (lat, lon) in built:
         coords = FNAMES.short_latlon(lat, lon)
         if {FNAMES.short_latlon(*n) for n in _neighbours(lat, lon)} & failed:
             kept.append(coords)
+            continue
+        if _rebuild_since() is not None and any(
+                n not in in_batch and _awaits_masks(tile, *n)
+                for n in _neighbours(lat, lon)):
+            # #266: a later chunk's neighbour reads it in its step 2.5;
+            # _remove_meshes_kept_earlier removes it then
+            kept_for_later.append(coords)
             continue
         _remove_mesh_files(
             FNAMES.build_dir(lat, lon, tile.custom_build_dir), lat, lon
@@ -584,6 +592,11 @@ def _remove_meshes_after_batch(tile, built, not_built, do_dsf):
         UI.lvprint(
             0, "   Mesh kept (next to a failed tile, for its rerun):",
             " ".join(kept),
+        )
+    if kept_for_later:
+        UI.lvprint(
+            0, f"   Mesh kept for {len(kept_for_later)} tile(s) next to",
+            "tiles the rebuild builds later (O4_REBUILD_SINCE).",
         )
     _remove_meshes_kept_earlier(tile, built, failed)
 
@@ -603,16 +616,39 @@ def _mtime(path):
         return None
 
 
+def _rebuild_since():
+    """O4_REBUILD_SINCE (local time, ISO, e.g. 2026-12-23T12:00) as a
+    timestamp, or None: during a rebuild in chunks, a tile whose DSF is
+    older is still to be built, and its step 2.5 will want the meshes of
+    the neighbours built before it (#266)."""
+    value = os.environ.get("O4_REBUILD_SINCE", "").strip()
+    if not value:
+        return None
+    try:
+        return time.mktime(time.strptime(value[:16], "%Y-%m-%dT%H:%M"))
+    except (ValueError, OverflowError):
+        UI.lvprint(1, "WARNING: O4_REBUILD_SINCE", repr(value),
+                   "is no time like 2026-12-23T12:00; ignored.")
+        return None
+
+
 def _awaits_masks(tile, lat, lon):
     """True if the tile's folder holds a build that has not reached step 3:
     no DSF (e.g. step 1 failed), or a mesh newer than the DSF (steps 1-2
-    run again). Its step 2.5 will want the neighbours' meshes."""
+    run again), or, during a rebuild (O4_REBUILD_SINCE), a DSF older than
+    its start: a later chunk builds it. Its step 2.5 will want the
+    neighbours' meshes: in a rebuild by 10 x 10 blocks the masks on every
+    block's rim were made without the meshes of the block built before,
+    deleted at its end (review 2026-12-23, main 13; #266)."""
     build_dir = FNAMES.build_dir(lat, lon, tile.custom_build_dir)
     if not os.path.isdir(build_dir):
         return False
     dsf = _mtime(FNAMES.dsf_file(build_dir, lat, lon))
     mesh = _mtime(FNAMES.mesh_file(build_dir, lat, lon))
-    return dsf is None or (mesh is not None and mesh > dsf)
+    if dsf is None or (mesh is not None and mesh > dsf):
+        return True
+    since = _rebuild_since()
+    return since is not None and dsf < since
 
 
 def _remove_meshes_kept_earlier(tile, built, failed):

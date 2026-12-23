@@ -359,3 +359,37 @@ def test_parallel_phase_reports_built_tiles(env, monkeypatch, tmp_path):
     TILE._run_batch_phase(tile, [(1, 0)], (0,) * 6, 3,
                           last_phase=False, context_file="", built=built)
     assert built == []  # phase 1 builds nothing yet
+
+
+def _dsf(tile, lat, lon, when):
+    p = FNAMES.dsf_file(build_dir(tile, lat, lon), lat, lon)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, "w").close()
+    os.utime(p, (when, when))
+
+
+def test_rebuild_keeps_rim_meshes_for_the_next_chunk(env, monkeypatch):
+    # #266: (10, 20) borders (10, 19), outside the batch with a DSF older
+    # than the rebuild's start: its mesh stays; inner tiles lose theirs
+    import time
+    tile, lines = env
+    built = [(10, 20), (10, 21), (11, 20), (11, 21)]
+    for t in built:
+        make_mesh(tile, *t)
+        _dsf(tile, *t, time.time())
+    _dsf(tile, 10, 19, time.time() - 86400 * 30)
+    monkeypatch.setenv("O4_REBUILD_SINCE", time.strftime(
+        "%Y-%m-%dT%H:%M", time.localtime(time.time() - 86400)))
+    TILE._remove_meshes_after_batch(tile, built, [], True)
+    assert os.path.exists(mesh(tile, 10, 20)) and os.path.exists(mesh(tile, 11, 20))
+    assert not os.path.exists(mesh(tile, 10, 21))
+    assert any("tiles the rebuild builds later" in l for l in lines)
+    # without the setting, as before
+    monkeypatch.delenv("O4_REBUILD_SINCE")
+    TILE._remove_meshes_after_batch(tile, built, [], True)
+    assert not os.path.exists(mesh(tile, 10, 20))
+
+
+def test_rebuild_since_bad_value_is_ignored(env, monkeypatch):
+    monkeypatch.setenv("O4_REBUILD_SINCE", "soon")
+    assert TILE._rebuild_since() is None
