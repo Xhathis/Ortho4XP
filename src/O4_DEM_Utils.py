@@ -17,6 +17,7 @@ try:
 except ImportError:
     has_gdal = False
 from PIL import Image
+from shapely import geometry
 import O4_UI_Utils as UI
 import O4_File_Names as FNAMES
 import O4_ArcticDEM as ARCTIC
@@ -561,15 +562,21 @@ class AreaAltitudes:
             self.dems[(i, j)] = dem
         return self.dems[(i, j)]
 
-    def dems_over(self, bounds):
-        """The elevation of every tile (of the 3 x 3) that bounds
-        (tile-relative xmin, ymin, xmax, ymax) reaches, None left out."""
-        (xmin, ymin, xmax, ymax) = bounds
+    def dems_over(self, area):
+        """The elevation of every tile (of the 3 x 3) that area (a shapely
+        geometry, tile-relative) reaches, None left out. The polygon
+        itself is tested, not its bounding box: an L-shaped or diagonal
+        lake would load a corner tile it never touches, and since #245 an
+        unreadable built neighbour fails step 1 (review 2026-12-23, R6)."""
+        (xmin, ymin, xmax, ymax) = area.bounds
         out = []
         for a in range(max(-1, int(numpy.floor(xmin))),
                        min(1, int(numpy.floor(xmax))) + 1):
             for b in range(max(-1, int(numpy.floor(ymin))),
                            min(1, int(numpy.floor(ymax))) + 1):
+                if (a, b) != (0, 0) and not area.intersects(
+                        geometry.box(a, b, a + 1, b + 1)):
+                    continue
                 dem = self.dem(a, b)
                 if dem is not None:
                     out.append(dem)
