@@ -735,8 +735,9 @@ def merge_pool_twins(node_icoords, node_pool, node_types, tri_idx,
     the sliver between them was dropped as reduced to nothing: a crack
     (+62-050: 98.8 m at a fjord cliff on the tile border; +66+014 7.6 m
     at a lake shore; 33 places over 1 m in +55+012). Now one node per
-    point for every terrain, a water node first (lakes and the sea stay
-    flat); triangles left with two equal nodes go (#242). node_icoords:
+    point for every terrain, a used node first (#255), among them a water
+    node first (lakes and the sea stay flat); triangles left with two
+    equal nodes go (#242). node_icoords:
     the nodes' pool coordinates (5 per node), node_pool: node -> pool,
     node_types: the water bits of recut_water_tris."""
     n = len(node_types)
@@ -744,7 +745,13 @@ def merge_pool_twins(node_icoords, node_pool, node_types, tri_idx,
     pool = numpy.fromiter((node_pool[i] for i in range(n)), numpy.int64, n)
     key = (pool << 32) | (ic[:, 0].astype(numpy.int64) << 16) | ic[:, 1]
     water = (numpy.asarray(node_types) & 6) != 0
-    order = numpy.lexsort((numpy.arange(n), ~water, key))
+    # #255: a node no triangle uses never stands for the point. Triangle4XP
+    # keeps a duplicate input vertex's copy in the node list, unused, with
+    # a height of its own (-51-074: 524 m beside the used 904 m on the
+    # border); it came first and spiked its triangles by up to 849 m.
+    used = numpy.zeros(n, bool)
+    used[numpy.asarray(tri_idx)] = True
+    order = numpy.lexsort((numpy.arange(n), ~water, ~used, key))
     k = key[order]
     first = numpy.r_[True, k[1:] != k[:-1]]
     twins = int(n - first.sum())
