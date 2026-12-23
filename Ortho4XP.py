@@ -19,6 +19,8 @@ if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
 
 sys.path.append(os.path.join(Ortho4XP_dir, 'src'))
 
+import O4_Version as VERSION
+VERSION.set_gdal_http_options()  # before any GDAL read (#244)
 import O4_File_Names as FNAMES
 sys.path.append(FNAMES.Provider_dir)
 import O4_Imagery_Utils as IMG
