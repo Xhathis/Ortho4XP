@@ -397,6 +397,8 @@ def include_airports(vector_map, tile):
     xp_areas = XPAPT.flatten_areas_for_tile(
         tile, (OVL.custom_overlay_src, OVL.custom_overlay_src_alternate)
     )
+    if UI.red_flag:
+        return (0, 0)  # #259: X-Plane's apt.dat is missing
     # Before the airport smoothing, which writes the elevation file step 2
     # meshes from: the ramp around X-Plane's flat areas must be in it (#119).
     # Also around those just across the tile edge, so neighbours agree.

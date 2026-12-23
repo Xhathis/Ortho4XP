@@ -254,6 +254,23 @@ def ramp_areas(airports, lat, lon, bounds, width_m=FLATTEN_RAMP_M):
     return out
 
 
+def _apt_dat_expected(overlay_srcs):
+    """True when an overlay source is set and either is not reachable (the
+    drive dropped out) or has a Global Airports folder beside it: then a
+    missing or unreadable apt.dat is a failure, not a setup without
+    X-Plane's airports (#259)."""
+    for src in overlay_srcs or ():
+        if not src:
+            continue
+        if not os.path.isdir(src):
+            return True
+        airports_dir = os.path.join(os.path.dirname(os.path.normpath(src)),
+                                    "Global Airports")
+        if os.path.isdir(airports_dir):
+            return True
+    return False
+
+
 def _tile_airports(overlay_srcs):
     """The flatten airports of X-Plane's apt.dat, [] when the setting is off
     or X-Plane's apt.dat is not found (console note only: a build without
@@ -261,12 +278,24 @@ def _tile_airports(overlay_srcs):
     if not xp_flatten_airports:
         return []
     apt_dat = find_apt_dat(overlay_srcs)
-    if not apt_dat:
-        UI.vprint(1, "   X-Plane's Global Airports apt.dat not found next to",
-                  "custom_overlay_src: airports X-Plane flattens are not",
-                  "matched.")
+    airports = load_airports(apt_dat) if apt_dat else None
+    if airports is not None:
+        return airports
+    if _apt_dat_expected(overlay_srcs):
+        # #259: X-Plane's scenery is set up but its apt.dat is gone or
+        # unreadable (the drive dropped out, an update running): the tile
+        # would be built without the flat airports, silently (review
+        # 2026-12-23 step 1, V3). It stops instead and is retried.
+        UI.lvprint(0, "ERROR: X-Plane's Global Airports apt.dat not found",
+                   "or not readable next to custom_overlay_src",
+                   f"({apt_dat or 'not found'}): stopping, so that the",
+                   "airports X-Plane flattens are not left out.")
+        UI.red_flag = True
         return []
-    return load_airports(apt_dat) or []
+    UI.vprint(1, "   X-Plane's Global Airports apt.dat not found next to",
+              "custom_overlay_src: airports X-Plane flattens are not",
+              "matched.")
+    return []
 
 
 def flatten_areas_for_tile(tile, overlay_srcs):
