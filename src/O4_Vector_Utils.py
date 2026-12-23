@@ -1780,8 +1780,7 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
     are cut to the tile. Without it, alt_at is dem.alt_vec and the
     polygons are expected inside the tile.
     """
-    step = dem_step(dem)
-    margin = 1.5 * max(step)
+    own_step = dem_step(dem)
     alt = alt_at if alt_at is not None else dem.alt_vec
     tile_box = geometry.box(-LAKE_TILE_MARGIN, -LAKE_TILE_MARGIN,
                             1 + LAKE_TILE_MARGIN, 1 + LAKE_TILE_MARGIN)
@@ -1790,6 +1789,21 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
         for polygon in ensure_MultiPolygon(pol).geoms:
             if polygon.area <= area_limit:
                 continue
+            step = own_step
+            if alt_at is not None:
+                # #264: the coarsest grid of the tiles the lake reaches, so
+                # that each of them samples it at the same points (the grid
+                # starts at the polygon's bounds, the same in every tile)
+                # and gives it the same level: a Best tile beside a
+                # Viewfinder one sampled it on its own finer grid, and a
+                # lake split near half and half could get each survey's
+                # level on its own side (review 2026-12-23, main 14)
+                steps = [dem_step(d) for d in alt_at.dems_over(
+                    polygon.bounds)]
+                if steps:
+                    step = (max(s[0] for s in steps),
+                            max(s[1] for s in steps))
+            margin = 1.5 * max(step)
             inner = polygon.buffer(-margin)
             if inner.is_empty:
                 continue

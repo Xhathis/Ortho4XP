@@ -150,3 +150,33 @@ def test_combined_raster_without_margin_reads_the_tile_alone(monkeypatch):
     assert asked == [(lat, lon)]
     assert (x0, y0, x1, y1, nx, ny) == (0, 0, 1, 1, 3601, 3601)
     assert numpy.array_equal(alt, grid.astype(numpy.float32))
+
+
+class CoarseDem(FakeDem):
+    nxdem = nydem = 1201  # 3", beside a 1" tile
+
+
+def test_tiles_of_two_grids_give_one_level():
+    # #264: a Best (1") tile beside a Viewfinder (3") one sampled a lake
+    # each on its own grid; split near half and half, the median of all
+    # fell on the west survey's side in one tile and the east's in the
+    # other (11 of 400 random placements before, 0 now)
+    rng = numpy.random.default_rng(0)
+    differ = 0
+    for _ in range(150):
+        (w0, frac) = (rng.uniform(0.01, 0.05), rng.uniform(0.35, 0.65))
+        (x0, x1) = (1 - w0, 1 - w0 + w0 / frac)
+        (y0, h) = (rng.uniform(0.2, 0.7), rng.uniform(0.005, 0.03))
+        # the edge line is shared (#239): 629.0 on x = 1 in both
+        west_dem = FakeDem(lambda x, y: numpy.where(x > 1 - 1e-9, 629.0,
+                                                    627.6))
+        east_dem = CoarseDem(lambda x, y: numpy.full(len(x), 629.0), dx=1.0)
+        west = VECT.lake_levels([geometry.box(x0, y0, x1, y0 + h)],
+                                west_dem, 0,
+                                area(west_dem, {(1, 0): east_dem}))
+        east = VECT.lake_levels([geometry.box(x0 - 1, y0, x1 - 1, y0 + h)],
+                                east_dem, 0,
+                                area(east_dem, {(-1, 0): west_dem}))
+        assert len(west) == len(east) == 1
+        differ += abs(west[0][0] - east[0][0]) > 0.01
+    assert differ == 0
