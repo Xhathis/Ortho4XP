@@ -260,3 +260,18 @@ def test_blank_share():
     im.paste((0, 0, 0, 0), (0, 0, 10, 5))
     assert IMG.blank_share(im) == 0.5
     assert IMG.blank_share(Image.new("RGB", (4, 4), (0, 0, 0))) == 1
+
+
+def test_wrong_size_piece_is_a_failed_piece(monkeypatch):
+    # #251: a 1 x 1 answer was pasted at the corner, the rest black
+    def request(width, height, url, headers, session):
+        return (1, Image.new("RGBA", (1, 1), (0, 0, 0, 0)))
+
+    monkeypatch.setattr(IMG, "http_request_to_image", request)
+    monkeypatch.setattr(IMG, "providers_dict", {"T": provider("T")})
+    monkeypatch.setattr(IMG, "imagery_fallback", [])
+    report = IMG.ImageryReport()
+    (ok, im) = IMG.get_wmts_image(15, 100, 100, IMG.providers_dict["T"],
+                                  None, report)
+    assert not ok and report.failed == 1 and report.no_data == 0
+    assert im.size == (256, 256)

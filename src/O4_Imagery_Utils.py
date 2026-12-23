@@ -1706,6 +1706,15 @@ def get_wmts_image(tilematrix, til_x, til_y, provider, http_session,
         (success, data) = http_request_to_image(
             width, height, url, request_headers, http_session
         )
+        if success and data.size != (width, height):
+            # A smaller answer (a 1 x 1 placeholder, say) was pasted at the
+            # piece's corner and the rest left black, the texture counted
+            # complete (review 2026-12-23 step 3, S6). Every provider in
+            # use answers its tile_size; anything else is a failed piece
+            # (#251).
+            UI.vprint(2, "Server sent an image of", data.size, "instead of",
+                      (width, height), ":", url)
+            (success, data) = (0, "[wrong size]")
         if success and not down_sample:
             if (fallback and report is not None and report.takes_offers
                     and provider.get("grid_type") == "webmercator"
