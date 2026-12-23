@@ -3,6 +3,7 @@ import sys
 import os
 import pickle
 import subprocess
+import threading
 import numpy
 import requests
 from math import sqrt, cos, pi
@@ -1207,10 +1208,42 @@ STEINER_LEFT = "Steiner points left:"
 def _run_triangle4xp(mesh_cmd):
     """Run Triangle4XP, echo its output; (exit code, Steiner points left or
     None when the exe does not report them)."""
-    steiner_left = None
     proc = subprocess.Popen(
         mesh_cmd, stdout=subprocess.PIPE, bufsize=0, env=UI.subprocess_env()
     )
+    # At verbosity 1 Triangle4XP prints nothing while it refines, and a
+    # batch kills a worker silent for WORKER_STALL_HOURS (#268): a line
+    # now and then tells a long mesh from a hung one (review 2026-12-23
+    # part 1, #268 caution).
+    done = threading.Event()
+    threading.Thread(target=_heartbeat, args=(done, "Triangle4XP"),
+                     daemon=True).start()
+    try:
+        steiner_left = _echo_triangle4xp(proc)
+    finally:
+        done.set()
+    # wait(), not poll(): an exit code of None (process not finished yet)
+    # would count as success and the mesh would be read half-written.
+    proc.stdout.close()  # read to its end; close the pipe
+    proc.wait()
+    return (proc.returncode, steiner_left)
+
+
+HEARTBEAT_MINUTES = 20
+
+
+def _heartbeat(done, what, minutes=None):
+    """Print a line every HEARTBEAT_MINUTES until done is set."""
+    start = time.time()
+    while not done.wait(60 * (minutes or HEARTBEAT_MINUTES)):
+        UI.vprint(0, f"   {what} still running "
+                  f"({UI.nicer_timer(time.time() - start)}).")
+
+
+def _echo_triangle4xp(proc):
+    """Echo Triangle4XP's output; its last "Steiner points left" count
+    (None when it reports none)."""
+    steiner_left = None
     while True:
         line = proc.stdout.readline()
         if not line:
@@ -1226,11 +1259,7 @@ def _run_triangle4xp(mesh_cmd):
             print(text)
         except OSError:
             pass
-    # wait(), not poll(): an exit code of None (process not finished yet)
-    # would count as success and the mesh would be read half-written.
-    proc.stdout.close()  # read to its end; close the pipe
-    proc.wait()
-    return (proc.returncode, steiner_left)
+    return steiner_left
 
 
 def parse_steiner_left(line):
