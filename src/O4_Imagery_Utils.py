@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -2344,6 +2345,40 @@ def _run_jobs(task, jobs, workers):
     return done[0]
 
 
+TEXTURE_NAME = re.compile(r"^(\d+)_(\d+)_(.+?)(\d{2})(?:\.jpg)?$")
+
+
+def attrs_from_name(name):
+    """(til_x_left, til_y_top, zoomlevel, provider code) of a texture's
+    JPG name ("{til_y}_{til_x}_{code}{zl}.jpg"), or None."""
+    m = TEXTURE_NAME.match(name)
+    if not m:
+        return None
+    return (int(m.group(2)), int(m.group(1)), int(m.group(4)), m.group(3))
+
+
+def record_swaps(tile):
+    """{JPG name: provider} of the textures the tile's imagery record notes
+    as taken whole for snow (snow_free)."""
+    if not getattr(tile, "build_dir", None):
+        return {}
+    path = FNAMES.imagery_record_file(tile.build_dir, tile.lat, tile.lon)
+    try:
+        with open(path, encoding="utf-8") as f:
+            textures = json.load(f).get("textures", {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+    out = {}
+    for (name, entry) in textures.items():
+        code = entry.get("snow_free") if isinstance(entry, dict) else None
+        attrs = attrs_from_name(name)
+        if not code or attrs is None:
+            continue
+        jpg = name if name.endswith(".jpg") else name + ".jpg"
+        out[jpg] = code
+    return out
+
+
 def snow_free_regions(tile, workers=1):
     """Give each group of adjacent snowy textures of this run one provider
     (#203), and the textures of a higher zoom level the provider of the
@@ -2359,6 +2394,16 @@ def snow_free_regions(tile, workers=1):
     swaps = snow_free_imgs.get(tile_coords, {})
     fixed = {n: a for (n, (_, a)) in shared_imgs.get(tile_coords, {}).items()
              if n in swaps and n not in seen}
+    # #252: the swaps of earlier runs of this tile (a retry downloads only
+    # the textures still missing) are fixed members too, as the record has
+    # them; a retried texture joined no region before (review 2026-12-23
+    # step 3, S3)
+    earlier = {n: c for (n, c) in record_swaps(tile).items()
+               if n not in seen and n not in fixed and n not in swaps}
+    if earlier:
+        swaps = dict(swaps) | earlier
+        for n in earlier:
+            fixed[n] = attrs_from_name(n)
     jobs = snow_regions({n: r["attrs"] for (n, r) in snowy.items()} | fixed,
                         swaps,
                         joiners={n for (n, r) in snowy.items()
@@ -2408,7 +2453,8 @@ def snow_free_regions(tile, workers=1):
             n: seen[n] for n in followed}
         more = snow_regions({n: r["attrs"] for (n, r) in again.items()}
                             | fixed,
-                            snow_free_imgs.get(tile_coords, {}),
+                            dict(snow_free_imgs.get(tile_coords, {}))
+                            | earlier,
                             joiners={n for (n, r) in again.items()
                                      if r.get("blue") and n not in followed},
                             light={n for (n, r) in again.items()

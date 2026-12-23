@@ -170,3 +170,32 @@ def test_regions_pass_takes_light_snow_beside_a_swap(monkeypatch, tmp_path):
     tile = SimpleNamespace(lat=66, lon=14)
     assert IMG.snow_free_regions(tile, 1) == 1
     assert IMG.snow_free_imgs["+66+014"] == {"a": "A", "l": "A"}
+
+
+def test_retry_sees_the_swaps_of_earlier_runs(monkeypatch, tmp_path):
+    # #252: three adjacent snowy textures swapped to A in the first run;
+    # the retry downloads the fourth alone and must still join A
+    import json
+    import O4_File_Names as FNAMES
+    _fake_provider(monkeypatch, patchy(0.3, 2))
+    monkeypatch.setattr(IMG, "imagery_fallback", ["A"])
+    monkeypatch.setattr(IMG, "snow_free_imgs", {"+64-018": {}})
+    monkeypatch.setattr(IMG, "sharper_imgs", {})
+    monkeypatch.setattr(IMG, "shared_imgs", {})
+    names = [FNAMES.jpeg_file_name_from_attributes(*tex(i, 0))
+             for i in range(4)]
+    tile = SimpleNamespace(lat=64, lon=-18, build_dir=str(tmp_path))
+    with open(FNAMES.imagery_record_file(str(tmp_path), 64, -18), "w",
+              encoding="utf-8") as f:
+        json.dump({"version": 1, "rules": {}, "textures": {
+            n[:-4]: {"snow_free": "A"} for n in names[:3]}}, f)
+    monkeypatch.setattr(IMG, "snow_seen", {"+64-018": {names[3]: {
+        "dir": str(tmp_path), "attrs": tex(3, 0), "now": 0.9}}})
+    assert IMG.snow_free_regions(tile, 1) == 1
+    assert IMG.snow_free_imgs["+64-018"] == {names[3]: "A"}
+
+
+def test_attrs_from_name():
+    assert IMG.attrs_from_name("21008_44720_GO216.jpg") == (44720, 21008, 16, "GO2")
+    assert IMG.attrs_from_name("21008_44720_WB201516") == (44720, 21008, 16, "WB2015")
+    assert IMG.attrs_from_name("x.jpg") is None
