@@ -315,3 +315,30 @@ def test_unclear_strip_in_a_reef_takes_the_reef_colour():
     out = DEPTH.shallow_colours(deep, xp, numpy.ones((n, n)), lighter,
                                 clear, 10.0)
     assert numpy.allclose(out, XP_DEEP, atol=0.5)
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_failed_preview_fails_the_dsf_build(clean, monkeypatch, failed):
+    """#250: a failed preview request made the texture's sea plain water;
+    the DSF build fails instead. A 404 (no image there) stays "not
+    shallow"."""
+    import O4_Imagery_Utils as IMG
+    DEPTH._grids[(25, -78)] = _grid(25, -78, 200.0, 200.0)
+    tile = types.SimpleNamespace(water_tech="XP12", imprint_masks_to_dds=True,
+                                 lat=25, lon=-78, mask_zl=12)
+    monkeypatch.setattr(XPW, "water_map", lambda lat, lon, srcs=None: numpy.ones((1, 1, 3)))
+    monkeypatch.setattr(XPW, "shore_fade", lambda *a, **k: None)
+    monkeypatch.setattr(IMG, "providers_dict", {"T": {"code": "T", "grid_type": "webmercator"}})
+
+    def answer(zl, x, y, p, s, report=None, **k):
+        if failed:
+            report.failed += 1
+        else:
+            report.no_data += 1
+        return (0, None)
+    monkeypatch.setattr(IMG, "get_wmts_image", answer)
+    if failed:
+        with pytest.raises(OSError, match="preview"):
+            XPW.fade_only_mask(tile, 18544, 27776, 16, "T")
+    else:
+        assert XPW.fade_only_mask(tile, 18544, 27776, 16, "T") is None
