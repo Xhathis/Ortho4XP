@@ -2817,6 +2817,27 @@ def ring_field(own, alt, block, have, cells=8, keep_water=False):
     return alt + up
 
 
+# The texture whose piece choices (grey_placeholders, snow_free pieces)
+# run in this thread notes there which choice lost a candidate piece to
+# a failed download (#254); the choices run in the texture's own thread.
+_choice_state = threading.local()
+
+
+def _choice_piece(tilematrix, til_x, til_y, provider, http_session,
+                  **kwargs):
+    """get_wmts_image for a piece choice: a piece that failed (not "no
+    image there") is noted in this thread's choice fails, so the texture
+    gets #241's NOTE instead of silently keeping its own piece (review
+    2026-12-23 step 3, S4)."""
+    report = ImageryReport()
+    (ok, im) = get_wmts_image(tilematrix, til_x, til_y, provider,
+                              http_session, report=report, **kwargs)
+    fails = getattr(_choice_state, "fails", None)
+    if not ok and report.failed and fails is not None:
+        fails.add(getattr(_choice_state, "kind", "pieces"))
+    return (ok, im)
+
+
 def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
     """Replace the snow blocks of big_image (snow_blocks) by the pieces of
     the first imagery_fallback provider that has them all at this very
@@ -2850,7 +2871,7 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
                     return used
                 (got, complete) = ({}, True)
                 for (r, c) in block:
-                    (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt,
+                    (ok, im) = _choice_piece(zoomlevel, x0 + c, y0 + r, alt,
                                               session, fallback=False,
                                               max_down_sample=0)
                     if not ok or not has_detail(im):
@@ -2887,7 +2908,7 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
                                                 (c + 1) * size, (r + 1) * size))
                     if snow_share(own_piece) < PIECE_EDGE_SNOW:
                         continue
-                    (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt,
+                    (ok, im) = _choice_piece(zoomlevel, x0 + c, y0 + r, alt,
                                               session, fallback=False,
                                               max_down_sample=0)
                     if ok and has_detail(im) and \
@@ -2907,7 +2928,7 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
                     for c in range(c0, c1):
                         im = got.get((r, c))
                         if im is None:
-                            (ok, im) = get_wmts_image(
+                            (ok, im) = _choice_piece(
                                 zoomlevel, x0 + c, y0 + r, alt, session,
                                 fallback=False, max_down_sample=0)
                             if not ok:
@@ -3004,7 +3025,7 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
     try:
         # the whole texture four levels lower is one piece: the
         # placeholder is gone there, sea ice and glaciers are not
-        (ok, ref) = get_wmts_image(zoomlevel - 4, x0 // 16, y0 // 16,
+        (ok, ref) = _choice_piece(zoomlevel - 4, x0 // 16, y0 // 16,
                                    provider, session, fallback=False,
                                    max_down_sample=0)
         if not ok or blank_share(ref) > 0.5:
@@ -3091,7 +3112,7 @@ def _clean_alt_pieces(keys, alt, x0, y0, zoomlevel, session,
     have real detail (has_detail)."""
     got = {}
     for (r, c) in keys:
-        (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt, session,
+        (ok, im) = _choice_piece(zoomlevel, x0 + c, y0 + r, alt, session,
                                   fallback=False, max_down_sample=0)
         if not ok or blank_share(im) > 0.5:
             continue
@@ -3112,7 +3133,7 @@ def _clean_alt_pieces(keys, alt, x0, y0, zoomlevel, session,
 def _alt_fetch(alt, x0, y0, zoomlevel, session):
     """fetch(row, col) for _paste_grey: alt's piece, None if it has none."""
     def fetch(r, c):
-        (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt, session,
+        (ok, im) = _choice_piece(zoomlevel, x0 + c, y0 + r, alt, session,
                                   fallback=False, max_down_sample=0)
         return im if ok and blank_share(im) <= 0.5 else None
     return fetch
@@ -3478,17 +3499,23 @@ def download_jpeg_ortho(
         (success, big_image) = build_texture_from_tilbox(
             tilbox_mod, zoomlevel + zoom_shift, provider, report=report
         )
+        fails = set()  # choices a failed candidate download left (#241)
         if (grey_placeholders and success and not UI.red_flag
                 and super_resol_factor == 1):
             # before the snow and sharpness choices: the grain reads as
             # snow and as detail
-            used = _grey_pieces(big_image, tilbox_mod, zoomlevel, provider,
-                                grey_water(tile_coords, til_x_left,
-                                           til_y_top, zoomlevel),
-                                land_too=not snow_possible(tile_coords))
+            (_choice_state.fails, _choice_state.kind) = (
+                fails, "grey_placeholders")
+            try:
+                used = _grey_pieces(
+                    big_image, tilbox_mod, zoomlevel, provider,
+                    grey_water(tile_coords, til_x_left, til_y_top,
+                               zoomlevel),
+                    land_too=not snow_possible(tile_coords))
+            finally:
+                _choice_state.fails = None
             if used:
                 grey_pieces.setdefault(tile_coords, {})[file_name] = used
-        fails = set()  # choices a failed candidate download left (#241)
         if (snow_free_imagery and success and not UI.red_flag
                 and snow_possible(tile_coords)):
             own_snow = snow_share(big_image)
@@ -3507,8 +3534,14 @@ def download_jpeg_ortho(
                 snow_free_imgs.setdefault(
                     tile_coords, {})[file_name] = code
             elif not UI.red_flag:
-                used = _snow_free_pieces(big_image, tilbox_mod,
-                                         zoomlevel + zoom_shift, provider)
+                (_choice_state.fails, _choice_state.kind) = (
+                    fails, "snow_free")
+                try:
+                    used = _snow_free_pieces(big_image, tilbox_mod,
+                                             zoomlevel + zoom_shift,
+                                             provider)
+                finally:
+                    _choice_state.fails = None
                 if used:
                     snow_free_pieces.setdefault(
                         tile_coords, {})[file_name] = used

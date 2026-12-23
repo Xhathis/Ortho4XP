@@ -1,6 +1,5 @@
 """A partly white texture is deleted where it was written, also for a
 provider filing by code and a combined provider's DDS (#249)."""
-import os
 import types
 
 import O4_Tile_Utils as TILE
