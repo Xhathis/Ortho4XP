@@ -571,6 +571,28 @@ def test_index_error_page_is_refused(gf, server):
         assert fh.read() == INDEX
 
 
+def test_index_held_with_the_extracts(gf, monkeypatch):
+    """With geofabrik_max_age 120 (the rebuild's freeze) a 40-day index is
+    not fetched again: a new one could name other regions for a tile
+    (review 2026-12-23 part 2, G1)."""
+    os.makedirs(GEOFABRIK.data_dir(), exist_ok=True)
+    with open(GEOFABRIK.index_path(), "wb") as fh:
+        fh.write(INDEX)
+    old = os.path.getmtime(GEOFABRIK.index_path()) - 40 * 86400
+    os.utime(GEOFABRIK.index_path(), (old, old))
+    fetched = []
+    monkeypatch.setattr(GEOFABRIK, "_download",
+                        lambda url, *a, **k: fetched.append(url))
+    monkeypatch.setattr(GEOFABRIK, "geofabrik_max_age", 120.0)
+    assert GEOFABRIK.index_max_age() == 120.0
+    GEOFABRIK.load_index()
+    assert not fetched
+    monkeypatch.setattr(GEOFABRIK, "geofabrik_max_age", 1.0)
+    assert GEOFABRIK.index_max_age() == GEOFABRIK.INDEX_MAX_AGE
+    GEOFABRIK.load_index()
+    assert fetched == [GEOFABRIK.INDEX_URL]
+
+
 def test_broken_index_file_is_fetched_again(gf, server):
     os.makedirs(GEOFABRIK.data_dir())
     with open(GEOFABRIK.index_path(), "w") as fh:

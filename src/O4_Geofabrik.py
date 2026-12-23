@@ -237,13 +237,24 @@ def read_index(path):
                              f"({type(e).__name__}: {e})")
 
 
+def index_max_age():
+    """Days before the index is fetched again: INDEX_MAX_AGE, or longer
+    while the extracts are held (a geofabrik_max_age above it): a new
+    index can name other regions for a tile, whose data would then be of
+    another date than its neighbours' (review 2026-12-23 part 2, G1)."""
+    try:
+        return max(INDEX_MAX_AGE, float(geofabrik_max_age))
+    except (TypeError, ValueError):
+        return INDEX_MAX_AGE
+
+
 def load_index(download=True):
     """The regions of Geofabrik's index, fetched when missing, old or
     broken. A download is checked before it replaces the old file, so a
     bad answer never stays for INDEX_MAX_AGE days."""
     path = index_path()
     old = (not os.path.isfile(path)
-           or time.time() - os.path.getmtime(path) > INDEX_MAX_AGE * 86400)
+           or time.time() - os.path.getmtime(path) > index_max_age() * 86400)
     fetched = False
     if old and download:
         try:
