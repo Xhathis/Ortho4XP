@@ -1811,6 +1811,17 @@ def worker_stall_hours():
         return WORKER_STALL_HOURS
 
 
+def native_crash(code):
+    """True for a worker exit code of a crash in native code: a Windows
+    exception status (0xC0000005 access violation, 0xC0000374 heap
+    corruption, 0xC00000FD stack overflow, ...) or SIGSEGV/SIGBUS."""
+    if code is None:
+        return False
+    if code < 0:
+        return -code in (7, 10, 11)  # SIGBUS (Linux 7, macOS 10), SIGSEGV
+    return code >= 0xC0000000
+
+
 def _worker_stalled(log_path, seen, now=None):
     """True when log_path has not grown for worker_stall_hours(); seen is
     [size, time of the last growth], updated here."""
@@ -1982,6 +1993,7 @@ def _run_batch_phases(
     failed_tiles = []
     started = [0] * len(phases)
     needed = {}  # (lat, lon) -> needed Overpass when started
+    crashed = set()  # (lat, lon, phase) started again after a native crash
     # The phase with step 3, which igate holds back (#112).
     img_phase = next((k for (k, (_, flags, _)) in enumerate(phases)
                       if flags[3]), None) if igate else None
@@ -2129,6 +2141,25 @@ def _run_batch_phases(
                 if (p == img_phase and code == IMAGERY_EXIT_CODE
                         and igate.failed(lat, lon)):
                     queues[p].append((lat, lon))
+                    continue
+                if native_crash(code) and (lat, lon, p) not in crashed:
+                    # A worker died in native code (two in ~6,100 builds,
+                    # different tiles and commits, each built on a second
+                    # try): once more before it counts as failed, which
+                    # stops a chunk (review 2026-12-23 part 1, R2). Its
+                    # log is kept beside the new one.
+                    crashed.add((lat, lon, p))
+                    kept = log_path[:-4] + ".crash.log"
+                    try:
+                        os.replace(log_path, kept)
+                    except OSError:
+                        kept = log_path
+                    UI.lvprint(
+                        0, "WARNING: Tile", coords, "worker crashed",
+                        f"(exit code {code:#x}) in {phases[p][0]}:",
+                        "started once more; its output in", kept,
+                    )
+                    queues[p].insert(0, (lat, lon))
                     continue
                 if code == OVERPASS_EXIT_CODE:
                     step = BATCH_STEPS[0]
