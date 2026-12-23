@@ -981,10 +981,7 @@ def smooth_raster_over_airports(tile, dico_airports, preserve_boundary=True):
         return tile.dem
     unsmoothed = tile.dem.snapshot() if dico_airports else tile.dem
     if preserve_boundary:
-        up = numpy.array(tile.dem.alt_dem[:max_pix])
-        down = numpy.array(tile.dem.alt_dem[-max_pix:])
-        left = numpy.array(tile.dem.alt_dem[:, :max_pix])
-        right = numpy.array(tile.dem.alt_dem[:, -max_pix:])
+        before = numpy.array(tile.dem.alt_dem)
     x0 = tile.dem.x0
     x1 = tile.dem.x1
     y0 = tile.dem.y0
@@ -1063,25 +1060,33 @@ def smooth_raster_over_airports(tile, dico_airports, preserve_boundary=True):
             preserve_boundary=False,
         )
     if preserve_boundary:
-        pix = max_pix
-        for i in range(pix):
-            tile.dem.alt_dem[i] = (
-                i / pix * tile.dem.alt_dem[i] + (pix - i) / pix * up[i]
-            )
-            tile.dem.alt_dem[-i - 1] = (
-                i / pix * tile.dem.alt_dem[-i - 1]
-                + (pix - i) / pix * down[-i - 1]
-            )
-        for i in range(pix):
-            tile.dem.alt_dem[:, i] = (
-                i / pix * tile.dem.alt_dem[:, i] + (pix - i) / pix * left[:, i]
-            )
-            tile.dem.alt_dem[:, -i - 1] = (
-                i / pix * tile.dem.alt_dem[:, -i - 1]
-                + (pix - i) / pix * right[:, -i - 1]
-            )
+        tile.dem.alt_dem[...] = keep_tile_edge(
+            before, tile.dem.alt_dem, max_pix, x0, x1, y0, y1)
     tile.dem.write_to_file(FNAMES.alt_file(tile))
     return unsmoothed
+
+def keep_tile_edge(before, after, pix, x0, x1, y0, y1):
+    """after (the smoothed elevation) blended back to before over pix
+    samples inside the tile's edge, and before beyond it. The ramp used to
+    start at the array's edge: for a raster with a margin (Viewfinder's 36
+    samples of the neighbours) the tile's own edge line was smoothed where
+    an airport lies on it, and differed from the neighbour's by up to 2.4
+    m (review 2026-12-23 step 1, V4; #262). For a raster that ends on the
+    tile's edge (Best, ArcticDEM) the result is as before. Rows run north
+    to south (row 0 at y1)."""
+    (ny, nx) = before.shape
+    cols = numpy.arange(nx) * (x1 - x0) / (nx - 1) + x0
+    rows = y1 - numpy.arange(ny) * (y1 - y0) / (ny - 1)
+    xstep = (x1 - x0) / (nx - 1)
+    ystep = (y1 - y0) / (ny - 1)
+    # distance in samples to the nearer tile edge, negative outside
+    d_c = numpy.minimum(cols - 0.0, 1.0 - cols) / xstep
+    d_r = numpy.minimum(rows - 0.0, 1.0 - rows) / ystep
+    w_c = numpy.clip(numpy.round(d_c, 6) / pix, 0, 1)
+    w_r = numpy.clip(numpy.round(d_r, 6) / pix, 0, 1)
+    w = w_r[:, None] * w_c[None, :]
+    return w * after + (1 - w) * before
+
 
 ################################################################################
 # Width of the ramp from a runway's profile back to the elevation data
