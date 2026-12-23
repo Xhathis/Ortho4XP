@@ -66,7 +66,9 @@ def test_off_gives_none(clean, monkeypatch):
     assert DEPTH.depth_weights(25, -78, numpy.array([25.5]), numpy.array([-77.5])) is None
 
 
-def test_failure_is_remembered(clean, monkeypatch):
+def test_failure_is_remembered_and_fails_the_conversion(clean, monkeypatch):
+    # #246: no fade by the shore distance alone beside neighbours faded by
+    # ETOPO; the texture's conversion fails, the tile is built again
     calls = []
 
     def boom(lat, lon):
@@ -74,7 +76,9 @@ def test_failure_is_remembered(clean, monkeypatch):
         raise RuntimeError("HTTP 503")
     monkeypatch.setattr(DEPTH, "make_tile", boom)
     for _ in range(3):
-        assert DEPTH.depth_weights(25, -78, numpy.array([25.5]), numpy.array([-77.5])) is None
+        with pytest.raises(OSError, match="ETOPO"):
+            DEPTH.depth_weights(25, -78, numpy.array([25.5]),
+                                numpy.array([-77.5]))
     assert len(calls) == 1
 
 
@@ -123,7 +127,7 @@ def test_each_consequence_of_a_failure_is_logged_once(clean, monkeypatch):
         assert DEPTH._grid(25, -78) is None
         assert DEPTH._grid(25, -78, "its floor stays.") is None
     assert len(logged) == 2
-    assert "fades" in logged[0] and "its floor stays." in logged[1]
+    assert "not converted" in logged[0] and "its floor stays." in logged[1]
 
 
 def test_make_tile_from_a_local_file(clean, monkeypatch):
