@@ -118,7 +118,7 @@ def grid_tile(build_dir, nx=6, ny=6, uv_shift=0.0, sea=False, mask=False,
     with open(os.path.join(build_dir, ter), "w") as f:
         f.write(f"A\n800\nTERRAIN\n\nBASE_TEX_NOWRAP ../textures/{dds}\n")
     if not tex_missing:
-        open(os.path.join(build_dir, "textures", dds), "wb").close()
+        _dds(os.path.join(build_dir, "textures", dds))
     return ter
 
 
@@ -154,7 +154,7 @@ def dense_cell_tile(build_dir, n=60):
     dds = f"{ty}_{tx}_BI{ZL}.dds"
     with open(os.path.join(build_dir, ter), "w") as f:
         f.write(f"A\n800\nTERRAIN\n\nBASE_TEX_NOWRAP ../textures/{dds}\n")
-    open(os.path.join(build_dir, "textures", dds), "wb").close()
+    _dds(os.path.join(build_dir, "textures", dds))
 
 
 @pytest.fixture
@@ -276,6 +276,27 @@ def test_batch_summary_lists_check_warnings(tmp_path, monkeypatch):
     assert "CHECK: +55+012:" in text and "one point" in text
 
 
+def test_batch_summary_lists_a_missing_result(tmp_path, monkeypatch):
+    """A tile built by a batch with step 3 but without a check result of
+    this batch is listed, not taken for clean (review 2026-12-23, T2)."""
+    lines = []
+    monkeypatch.setattr(UI, "lvprint", lambda lvl, *a: lines.append(
+        " ".join(str(x) for x in a)))
+    monkeypatch.setattr(UI, "tile_check", True)
+    tiles = str(tmp_path) + os.sep
+
+    class Tile:
+        custom_build_dir = tiles
+    TILE._batch_summary(0, 1, [], Tile(), [(LAT, LON)], step3=True)
+    assert "CHECK: +55+012: " + TILE.MISSING_CHECK in "\n".join(lines)
+    lines.clear()
+    # steps 1-2 only, or the check off: nothing expected
+    TILE._batch_summary(0, 1, [], Tile(), [(LAT, LON)], step3=False)
+    monkeypatch.setattr(UI, "tile_check", False)
+    TILE._batch_summary(0, 1, [], Tile(), [(LAT, LON)], step3=True)
+    assert not any("CHECK:" in l for l in lines)
+
+
 def test_setting_is_an_app_setting_on_by_default():
     assert CFGV.cfg_app_vars["tile_check"]["default"] is True
     assert CFGV.cfg_app_vars["tile_check"]["module"] == "UI"
@@ -308,3 +329,46 @@ def test_small_flat_land_is_ok(build_dir):
     assert 0 < res["land_km2"] < TCHECK.FLAT_LAND_KM2
     assert res["land_max_m"] == 0
     assert TCHECK.warnings_of(res) == []
+
+
+# --- empty DSF, cut textures (review 2026-12-23 part 2, T3/T4) -------------
+def _dds(path, size=64, fourcc=b"DXT1", mips=7, cut=0):
+    import struct
+    head = bytearray(128)
+    head[:4] = b"DDS "
+    head[12:20] = struct.pack("<II", size, size)
+    head[28:32] = struct.pack("<I", mips)
+    head[84:88] = fourcc
+    block = 8 if fourcc == b"DXT1" else 16
+    body = 0
+    s = size
+    for _ in range(mips):
+        body += max(1, s // 4) ** 2 * block
+        s = max(1, s // 2)
+    with open(path, "wb") as f:
+        f.write(bytes(head) + bytes(body - cut))
+
+
+def test_file_complete(tmp_path):
+    p = str(tmp_path / "a.dds")
+    for fourcc in (b"DXT1", b"DXT5"):
+        _dds(p, fourcc=fourcc)
+        assert TCHECK.file_complete(p)
+        _dds(p, fourcc=fourcc, cut=1)
+        assert not TCHECK.file_complete(p)
+    open(p, "wb").close()
+    assert not TCHECK.file_complete(p)
+    with open(p, "wb") as f:
+        f.write(b"x" * 300)  # no DDS header
+    assert not TCHECK.file_complete(p)
+    png = str(tmp_path / "m.png")
+    with open(png, "wb") as f:
+        f.write(b"\x89PNG")
+    assert TCHECK.file_complete(png)
+
+
+def test_no_triangles_is_a_warning():
+    assert any("no triangles" in w for w in TCHECK.warnings_of(
+        {"triangles": 0}))
+    assert not TCHECK.warnings_of({"triangles": 5})
+    assert not TCHECK.warnings_of({})  # an older result without the count

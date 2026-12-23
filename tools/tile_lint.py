@@ -379,13 +379,48 @@ def lint_dsf(path, tile_dir=None, mask_zl=None):
                     if p[0] == "LOAD_CENTER":
                         continue
                     f = os.path.normpath(os.path.join(os.path.dirname(ter), p[1]))
-                    if not os.path.isfile(f):
+                    if not os.path.isfile(f) or not file_complete(f):
                         miss.append(os.path.relpath(f, tile_dir))
         res["missing_files"] = len(set(miss))
         res["missing_examples"] = sorted(set(miss))[:5]
     res["flags"] = [k for (k, lim) in LIMITS.items() if res.get(k, 0) > lim]
+    if res.get("triangles") == 0:
+        # every limit is an upper bound: an empty DSF passed them all (T3)
+        res["flags"].append("no_triangles")
     res["seconds"] = round(time.time() - t0, 1)
     return res
+
+
+DDS_BLOCK_BYTES = {b"DXT1": 8, b"DXT3": 16, b"DXT5": 16, b"BC4U": 8,
+                   b"ATI1": 8, b"BC5U": 16, b"ATI2": 16}
+
+
+def file_complete(path):
+    """False for an empty file, or a DDS shorter than its header says (cut
+    short by a full disk or a killed conversion; review 2026-12-23, T4).
+    Other kinds and unknown DDS formats: not empty is enough."""
+    try:
+        size = os.path.getsize(path)
+        if size == 0:
+            return False
+        if not path.lower().endswith(".dds"):
+            return True
+        with open(path, "rb") as f:
+            head = f.read(128)
+    except OSError:
+        return False
+    if len(head) < 128 or head[:4] != b"DDS ":
+        return False
+    (height, width) = struct.unpack("<II", head[12:20])
+    mips = max(1, struct.unpack("<I", head[28:32])[0])
+    block = DDS_BLOCK_BYTES.get(head[84:88])
+    if block is None:
+        return True
+    need = 128
+    for _ in range(mips):
+        need += max(1, (width + 3) // 4) * max(1, (height + 3) // 4) * block
+        (width, height) = (max(1, width // 2), max(1, height // 2))
+    return size >= need
 
 
 def read_mesh(path):
