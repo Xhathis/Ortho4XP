@@ -342,3 +342,10 @@ def test_failed_preview_fails_the_dsf_build(clean, monkeypatch, failed):
             XPW.fade_only_mask(tile, 18544, 27776, 16, "T")
     else:
         assert XPW.fade_only_mask(tile, 18544, 27776, 16, "T") is None
+
+
+def test_photo_trust_by_the_texture_not_the_tile():
+    # #269: a -41 tile's texture at 40.2 S is trusted as in the -40 tile
+    assert not DEPTH.photo_trusted(-41)
+    assert DEPTH.photo_trusted_at(-40.2 + 0.4) and not DEPTH.photo_trusted_at(-40.2)
+    assert DEPTH.photo_trusted_at(-39.99) and DEPTH.photo_trusted_at(39.9)

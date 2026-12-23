@@ -561,6 +561,20 @@ class AreaAltitudes:
             self.dems[(i, j)] = dem
         return self.dems[(i, j)]
 
+    def dems_over(self, bounds):
+        """The elevation of every tile (of the 3 x 3) that bounds
+        (tile-relative xmin, ymin, xmax, ymax) reaches, None left out."""
+        (xmin, ymin, xmax, ymax) = bounds
+        out = []
+        for a in range(max(-1, int(numpy.floor(xmin))),
+                       min(1, int(numpy.floor(xmax))) + 1):
+            for b in range(max(-1, int(numpy.floor(ymin))),
+                           min(1, int(numpy.floor(ymax))) + 1):
+                dem = self.dem(a, b)
+                if dem is not None:
+                    out.append(dem)
+        return out
+
     @staticmethod
     def tile_of(points):
         """(i, j) arrays: the tile of each point, (0, 0) for this one; its

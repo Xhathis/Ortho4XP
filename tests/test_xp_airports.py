@@ -315,3 +315,23 @@ def test_unreadable_user_patch_does_not_count(tmp_path):
     assert XPAPT.areas_without_user_patch(areas, str(tmp_path)) == []
     assert XPAPT.areas_without_user_patch(
         areas, str(tmp_path), usable=lambda p: False) == areas
+
+
+def test_missing_apt_dat_stops_where_it_is_expected(tmp_path, monkeypatch):
+    # #259: X-Plane's folder gone, or Global Airports without a readable
+    # apt.dat: the tile stops; no Global Airports folder at all (a setup
+    # without X-Plane's airports, the regression): [] quietly
+    import O4_UI_Utils as UI
+    import O4_XP_Airports as XPAPT
+    monkeypatch.setattr(XPAPT, "xp_flatten_airports", True)
+    monkeypatch.setattr(UI, "lvprint", lambda *a, **k: None)
+    gs = tmp_path / "Global Scenery" / "X-Plane 12 Global Scenery"
+    gs.mkdir(parents=True)
+    UI.red_flag = False
+    assert XPAPT._tile_airports((str(gs), "")) == [] and not UI.red_flag
+    (tmp_path / "Global Scenery" / "Global Airports").mkdir()
+    assert XPAPT._tile_airports((str(gs), "")) == [] and UI.red_flag
+    UI.red_flag = False
+    assert XPAPT._tile_airports((str(tmp_path / "gone"), "")) == []
+    assert UI.red_flag
+    UI.red_flag = False

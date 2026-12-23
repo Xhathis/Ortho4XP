@@ -397,6 +397,8 @@ def include_airports(vector_map, tile):
     xp_areas = XPAPT.flatten_areas_for_tile(
         tile, (OVL.custom_overlay_src, OVL.custom_overlay_src_alternate)
     )
+    if UI.red_flag:
+        return (0, 0)  # #259: X-Plane's apt.dat is missing
     # Before the airport smoothing, which writes the elevation file step 2
     # meshes from: the ramp around X-Plane's flat areas must be in it (#119).
     # Also around those just across the tile edge, so neighbours agree.
@@ -559,11 +561,31 @@ class RoadBankingFilter:
         )
 
 
+def road_area_alt(dem, way, lane_width):
+    """Altitudes of a levelled road area's outline (tile coordinates): the
+    ground a lane width inside it, except on the tile's edge. There
+    "inside" points into each tile, and the two tiles gave one border node
+    the ground 3.5-5 m west and east of the line (a step of the road's
+    gradient times 7-10 m, review 2026-12-23 step 1, V2); it takes the
+    ground on the line itself, which the two tiles share (#239, #261)."""
+    way = numpy.asarray(way, dtype=numpy.float64)
+    alt = numpy.array(dem.alt_vec(VECT.shift_way(way, lane_width)),
+                      dtype=numpy.float64)
+    edge = ((numpy.abs(way[:, 0]) < 1e-9) | (numpy.abs(way[:, 0] - 1) < 1e-9)
+            | (numpy.abs(way[:, 1]) < 1e-9)
+            | (numpy.abs(way[:, 1] - 1) < 1e-9))
+    if edge.any():
+        alt.reshape(len(way), -1)[edge] = numpy.asarray(
+            dem.alt_vec(way[edge]), dtype=numpy.float64).reshape(
+                int(edge.sum()), -1)
+    return alt
+
+
 def include_roads(vector_map, tile, apt_array, apt_area):
     road_is_too_much_banked = RoadBankingFilter(tile, apt_array)
 
     def alt_vec_shift(way):
-        return tile.dem.alt_vec(VECT.shift_way(way, tile.lane_width))
+        return road_area_alt(tile.dem, way, tile.lane_width)
 
     if not tile.road_level:
         return
@@ -703,9 +725,13 @@ def include_sea(vector_map, tile):
     custom_coastline_dir = FNAMES.custom_coastline_dir(tile.lat, tile.lon)
     if os.path.isfile(custom_coastline):
         UI.vprint(1, "    * User defined custom coastline data detected.")
-        sea_layer.update_dicosm(
-            custom_coastline, input_tags=None, target_tags=None
-        )
+        if not sea_layer.update_dicosm(
+                custom_coastline, input_tags=None, target_tags=None):
+            # #257: the tile was built without it
+            UI.lvprint(0, "ERROR: the custom file", custom_coastline,
+                       "could not be read.")
+            UI.red_flag = True
+            return 0
         custom_source = True
     elif os.path.isdir(custom_coastline_dir):
         UI.vprint(
@@ -932,9 +958,13 @@ def include_water(vector_map, tile):
     custom_water_dir = FNAMES.custom_water_dir(tile.lat, tile.lon)
     if os.path.isfile(custom_water):
         UI.vprint(1, "    * User defined custom water data detected.")
-        water_layer.update_dicosm(
-            custom_water, input_tags=None, target_tags=None
-        )
+        if not water_layer.update_dicosm(
+                custom_water, input_tags=None, target_tags=None):
+            # #257: the tile was built without it
+            UI.lvprint(0, "ERROR: the custom file", custom_water,
+                       "could not be read.")
+            UI.red_flag = True
+            return 0
     elif os.path.isdir(custom_water_dir):
         UI.vprint(
             1, "    * User defined custom water data detected (multiple files)."
@@ -1005,6 +1035,7 @@ def include_water(vector_map, tile):
             area_limit=min_water_area,
             simplify=tile.water_simplification * GEO.m_to_lat,
             check=True,
+            whole_area=True,
         )
     if not sea_equiv_area.is_empty:
         UI.vprint(
@@ -1034,6 +1065,7 @@ def include_water(vector_map, tile):
             area_limit=min_water_area,
             simplify=tile.water_simplification * GEO.m_to_lat,
             check=True,
+            whole_area=True,
         )
     # Written also when empty, so that step 2 never reads the lakes of an
     # earlier step 1 (#148).

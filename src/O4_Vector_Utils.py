@@ -498,7 +498,14 @@ class Vector_Map:
         simplify=False,
         refine=False,
         cut=True,
+        whole_area=False,
     ):
+        """whole_area: the area test is on the polygon before it is cut to
+        the tile (#263). A lake reaching a little into the neighbour tile
+        was kept by the tile holding most of it and dropped by the other,
+        whose part alone was below the limit: water at the lake's level on
+        one side of the border, land at the bank's height on the other
+        (review 2026-12-23 steps 2/2.5, M1)."""
         UI.progress_bar(1, 0)
         if isinstance(multipol, dict):
             iterloop = multipol.values()
@@ -509,12 +516,17 @@ class Vector_Map:
         step = int(todo / 100) + 1
         done = 0
         for pol in iterloop:
+            limit = area_limit
+            if whole_area and cut:
+                if pol.area <= area_limit:
+                    continue
+                limit = 1e-10  # its pieces in the tile all stay
             if cut:
                 pol = cut_to_tile(pol)
             if simplify:
                 pol = pol.simplify(simplify)
             for polygon in ensure_MultiPolygon(pol).geoms:
-                if polygon.area <= area_limit:
+                if polygon.area <= limit:
                     continue
                 try:
                     polygon = geometry.polygon.orient(
@@ -1768,8 +1780,7 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
     are cut to the tile. Without it, alt_at is dem.alt_vec and the
     polygons are expected inside the tile.
     """
-    step = dem_step(dem)
-    margin = 1.5 * max(step)
+    own_step = dem_step(dem)
     alt = alt_at if alt_at is not None else dem.alt_vec
     tile_box = geometry.box(-LAKE_TILE_MARGIN, -LAKE_TILE_MARGIN,
                             1 + LAKE_TILE_MARGIN, 1 + LAKE_TILE_MARGIN)
@@ -1778,6 +1789,21 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
         for polygon in ensure_MultiPolygon(pol).geoms:
             if polygon.area <= area_limit:
                 continue
+            step = own_step
+            if alt_at is not None:
+                # #264: the coarsest grid of the tiles the lake reaches, so
+                # that each of them samples it at the same points (the grid
+                # starts at the polygon's bounds, the same in every tile)
+                # and gives it the same level: a Best tile beside a
+                # Viewfinder one sampled it on its own finer grid, and a
+                # lake split near half and half could get each survey's
+                # level on its own side (review 2026-12-23, main 14)
+                steps = [dem_step(d) for d in alt_at.dems_over(
+                    polygon.bounds)]
+                if steps:
+                    step = (max(s[0] for s in steps),
+                            max(s[1] for s in steps))
+            margin = 1.5 * max(step)
             inner = polygon.buffer(-margin)
             if inner.is_empty:
                 continue

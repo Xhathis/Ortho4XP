@@ -4414,7 +4414,10 @@ def _neighbour_images(tile, til_x_left, til_y_top, zoomlevel, provider_code):
     """{(dx, dy): the 8 neighbour textures' cached JPGs, small, or None
     where not on disk} for the colour field (#180). Step 3 converts once
     all its downloads are done (O4_Tile_Utils), so inside a tile every
-    neighbour is there; past the tile's edge only if cached."""
+    neighbour is there; past the tile's edge only if cached: in this
+    tile's folder, else in the folders of the tiles that texture lies in
+    (#265: a border texture was corrected with one set of neighbours in
+    one tile and another in the other, review 2026-12-23, main 10)."""
     provider = providers_dict.get(provider_code)
     out = {}
     for dy in (-1, 0, 1):
@@ -4425,17 +4428,23 @@ def _neighbour_images(tile, til_x_left, til_y_top, zoomlevel, provider_code):
             if provider is None:
                 continue
             (x, y) = (til_x_left + 16 * dx, til_y_top + 16 * dy)
-            path = os.path.join(
-                FNAMES.jpeg_file_dir_from_attributes(tile.lat, tile.lon,
-                                                     zoomlevel, provider),
-                FNAMES.jpeg_file_name_from_attributes(x, y, zoomlevel,
-                                                      provider_code))
-            try:
-                im = Image.open(path)
-                im.draft("RGB", (CF.STAT_PX * 2, CF.STAT_PX * 2))
-                out[(dx, dy)] = im.convert("RGB")
-            except (OSError, ValueError):
-                pass
+            name = FNAMES.jpeg_file_name_from_attributes(x, y, zoomlevel,
+                                                         provider_code)
+            dirs = [FNAMES.jpeg_file_dir_from_attributes(
+                tile.lat, tile.lon, zoomlevel, provider)]
+            for (lat, lon) in texture_tiles(x, y, zoomlevel):
+                d = FNAMES.jpeg_file_dir_from_attributes(lat, lon,
+                                                         zoomlevel, provider)
+                if d not in dirs:
+                    dirs.append(d)
+            for d in dirs:
+                try:
+                    im = Image.open(os.path.join(d, name))
+                    im.draft("RGB", (CF.STAT_PX * 2, CF.STAT_PX * 2))
+                    out[(dx, dy)] = im.convert("RGB")
+                    break
+                except (OSError, ValueError):
+                    pass
     return out
 
 
