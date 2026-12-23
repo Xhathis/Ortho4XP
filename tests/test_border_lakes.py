@@ -180,3 +180,20 @@ def test_tiles_of_two_grids_give_one_level():
         assert len(west) == len(east) == 1
         differ += abs(west[0][0] - east[0][0]) > 0.01
     assert differ == 0
+
+
+def test_dems_over_skips_a_corner_the_lake_does_not_touch():
+    """An L-shaped lake east and north of the tile reaches the north-east
+    corner tile's bounding box only: that elevation is not loaded (R6)."""
+    loaded = []
+
+    class Area(DEM.AreaAltitudes):
+        def dem(self, i, j):
+            loaded.append((i, j))
+            return FakeDem(lambda x, y: x * 0)
+
+    alt = Area(FakeDem(lambda x, y: x * 0), 66, 14, lambda lat, lon: None)
+    lake = geometry.Polygon([(0.5, 0.5), (1.5, 0.5), (1.5, 0.9), (0.9, 0.9),
+                             (0.9, 1.5), (0.5, 1.5)])
+    assert len(alt.dems_over(lake)) == 3
+    assert sorted(loaded) == [(0, 0), (0, 1), (1, 0)]

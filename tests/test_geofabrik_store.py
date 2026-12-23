@@ -472,7 +472,8 @@ def test_update_that_never_catches_up_fails(gf, tmp_path, monkeypatch):
     monkeypatch.setattr(GEOFABRIK, "_UPDATE_CODE",
                         "import sys, shutil; a = sys.argv; "
                         "shutil.copy(a[-1], a[a.index('-o') + 1]); "
-                        "sys.exit(1)")
+                        "print('INFO: Downloaded until 5. Server has data "
+                        "available until 9.', flush=True); sys.exit(1)")
     assert GEOFABRIK._update(path) is False
     assert os.listdir(tmp_path) == ["x.osm.pbf"]
     assert any("still not up to date after 2" in line for line in gf)

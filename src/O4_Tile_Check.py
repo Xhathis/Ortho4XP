@@ -396,10 +396,43 @@ def _missing_files(terrains, tile_dir):
                         and not p[-1].startswith("lib/")):
                     tex = os.path.normpath(
                         os.path.join(os.path.dirname(ter), p[-1]))
-                    if not os.path.isfile(tex):
+                    if not os.path.isfile(tex) or not file_complete(tex):
                         missing.add(os.path.relpath(tex, tile_dir)
                                     .replace("\\", "/"))
     return sorted(missing)
+
+
+DDS_BLOCK_BYTES = {b"DXT1": 8, b"DXT3": 16, b"DXT5": 16, b"BC4U": 8,
+                   b"ATI1": 8, b"BC5U": 16, b"ATI2": 16}
+
+
+def file_complete(path):
+    """False for an empty file, or a DDS shorter than its header says
+    (cut short by a full disk or a killed conversion); such a texture
+    passed as present (review 2026-12-23 part 2, T4). Other kinds and
+    DDS formats this does not know: not empty is enough."""
+    try:
+        size = os.path.getsize(path)
+        if size == 0:
+            return False
+        if not path.lower().endswith(".dds"):
+            return True
+        with open(path, "rb") as f:
+            head = f.read(128)
+    except OSError:
+        return False
+    if len(head) < 128 or head[:4] != b"DDS ":
+        return False
+    (height, width) = struct.unpack("<II", head[12:20])
+    mips = max(1, struct.unpack("<I", head[28:32])[0])
+    block = DDS_BLOCK_BYTES.get(head[84:88])
+    if block is None:
+        return True
+    need = 128
+    for _ in range(mips):
+        need += max(1, (width + 3) // 4) * max(1, (height + 3) // 4) * block
+        (width, height) = (max(1, width // 2), max(1, height // 2))
+    return size >= need
 
 
 def warnings_of(res):
@@ -423,13 +456,18 @@ def warnings_of(res):
         out.append(f"{res['uv_range']} texture coordinate(s) outside 0-1")
     if res.get("missing_files", 0) > LIMITS["missing_files"]:
         out.append(f"{res['missing_files']} terrain or texture file(s) "
-                   f"missing, e.g. {', '.join(res['missing_examples'])}")
+                   f"missing or cut short, e.g. {', '.join(res['missing_examples'])}")
     if (res.get("land_km2", 0) >= FLAT_LAND_KM2
             and res.get("land_max_m") is not None
             and res["land_max_m"] <= 0):
         out.append(f"{res['land_km2']:.0f} km2 of land, all at "
                    f"{res['land_max_m']:g} m or lower: the tile is flat, "
                    "its elevation data was not used")
+    if res.get("triangles") == 0:
+        # every limit above is an upper bound: an empty DSF passed them
+        # all (review 2026-12-23 part 2, T3); a built tile always has
+        # terrain, sea tiles are not built
+        out.append("the DSF has no triangles")
     if res.get("nan", 0) > LIMITS["nan"]:
         out.append(f"{res['nan']} NaN or infinite value(s) in the DSF")
     return out

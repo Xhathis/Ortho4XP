@@ -349,3 +349,24 @@ def test_photo_trust_by_the_texture_not_the_tile():
     assert not DEPTH.photo_trusted(-41)
     assert DEPTH.photo_trusted_at(-40.2 + 0.4) and not DEPTH.photo_trusted_at(-40.2)
     assert DEPTH.photo_trusted_at(-39.99) and DEPTH.photo_trusted_at(39.9)
+
+
+def test_failed_preview_is_an_imagery_error(clean, monkeypatch):
+    """A preview request that failed raises PreviewError, which step 3
+    counts as imagery that did not come (retried later in a batch), not
+    a broken DSF (review 2026-12-23 part 1, R3)."""
+    import O4_Imagery_Utils as IMG
+    DEPTH._grids[(25, -78)] = _grid(25, -78, 200.0, 200.0)
+    tile = types.SimpleNamespace(water_tech="XP12", imprint_masks_to_dds=True,
+                                 lat=25, lon=-78, mask_zl=12)
+    monkeypatch.setattr(XPW, "water_map", lambda lat, lon, srcs=None: numpy.ones((1, 1, 3)))
+    monkeypatch.setattr(XPW, "shore_fade", lambda *a, **k: None)
+    monkeypatch.setattr(IMG, "providers_dict", {"T": {"code": "T", "grid_type": "webmercator"}})
+
+    def failed(zl, x, y, p, s, report=None, **k):
+        report.failed = True
+        return (0, None)
+    monkeypatch.setattr(IMG, "get_wmts_image", failed)
+    with pytest.raises(XPW.PreviewError):
+        XPW.fade_only_mask(tile, 18544, 27776, 16, "T")
+    assert issubclass(XPW.PreviewError, OSError)

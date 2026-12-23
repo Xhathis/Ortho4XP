@@ -20,6 +20,7 @@ import O4_Geofabrik as GEOFABRIK
 import O4_Mesh_Utils as MESH
 import O4_Mask_Utils as MASK
 import O4_DSF_Utils as DSF
+import O4_XP_Water as XPW
 import O4_Overlay_Utils as OVL
 import O4_XP_Airports as XPAPT
 import O4_Tile_Check as TCHECK
@@ -345,7 +346,7 @@ def build_tile(tile, white_retry_follows=False):
     CF.inland_water.pop(tile_coords, None)
     CF.all_water.pop(tile_coords, None)
     CF.max_altitude.pop(tile_coords, None)
-    dsf_result = {"ok": 0}
+    dsf_result = {"ok": 0, "preview_failed": None}
 
     def _build_dsf():
         # Runs in a thread: record the outcome, since an exception or a
@@ -353,6 +354,9 @@ def build_tile(tile, white_retry_follows=False):
         # activated.
         try:
             dsf_result["ok"] = DSF.build_dsf(tile, download_queue)
+        except XPW.PreviewError as e:
+            dsf_result["preview_failed"] = str(e)
+            UI.lvprint(0, f"ERROR: building the DSF failed: {e}.")
         except Exception:
             UI.lvprint(0, "ERROR: building the DSF failed:")
             UI.lvprint(0, traceback.format_exc())
@@ -425,7 +429,10 @@ def build_tile(tile, white_retry_follows=False):
     # inactive makes the tile count as failed (CLI exit 1, batch summary);
     # a rerun of step 3 only fetches what is missing.
     problems = []
-    if not dsf_result["ok"]:
+    preview_failed = dsf_result["preview_failed"]
+    if preview_failed:
+        problems.append(f"the DSF could not be built: {preview_failed}")
+    elif not dsf_result["ok"]:
         problems.append("the DSF could not be built")
     if failed_downloads:
         problems.append(f"{len(failed_downloads)} texture(s) not downloaded")
@@ -471,8 +478,12 @@ def build_tile(tile, white_retry_follows=False):
         # tries the tile again later (#112).
         # Not for a hole in the provider's coverage (#116): retrying is
         # useless, and counted as an outage it paused the whole batch.
+        # A failed sea preview is imagery that did not come, too: the
+        # DSF stopped only for it.
         imagery_gave_up = not no_data and only_imagery_missing(
-            dsf_result["ok"], IMG.failed_conversions, failed_downloads,
+            dsf_result["ok"] or bool(preview_failed),
+            IMG.failed_conversions,
+            failed_downloads or ([preview_failed] if preview_failed else []),
             white_imgs,
         )
         UI.lvprint(
@@ -909,7 +920,8 @@ def _build_tile_list_sequential(tile, list_lat_lon, flags):
         todo = [(lat, lon) for (lat, lon) in todo
                 if FNAMES.short_latlon(lat, lon) not in failed]
     _remove_meshes_after_batch(tile, built, failed_tiles, flags[3])
-    _batch_summary(timer, len(list_lat_lon), failed_tiles, tile, built)
+    _batch_summary(timer, len(list_lat_lon), failed_tiles, tile, built,
+                   step3=flags[3])
     if IMG.incomplete_imgs:
         UI.lvprint(
             0,
@@ -1708,7 +1720,11 @@ def _remove_from_todo_map(lat, lon):
         pass
 
 
-def _batch_summary(timer, nbr_tiles, not_built, tile=None, built=()):
+MISSING_CHECK = "no tile check result from this batch (see its log)"
+
+
+def _batch_summary(timer, nbr_tiles, not_built, tile=None, built=(),
+                   step3=False):
     UI.lvprint(
         0, "Batch process completed in", UI.nicer_timer(time.time() - timer)
     )
@@ -1724,18 +1740,24 @@ def _batch_summary(timer, nbr_tiles, not_built, tile=None, built=()):
     for (coords, step) in failed_tiles:
         UI.lvprint(0, f"   FAILED: {coords} in step {step}")
     if tile is not None:
-        _tile_check_summary(tile, built, timer)
+        _tile_check_summary(tile, built, timer,
+                            expected=step3 and UI.tile_check)
 
 
-def _tile_check_summary(tile, built, since):
+def _tile_check_summary(tile, built, since, expected=False):
     """The tile check warnings of this batch's step 3 (#157), also of
-    those made by worker processes: each wrote its tile's result file."""
+    those made by worker processes: each wrote its tile's result file.
+    expected: step 3 ran with the check on, so a tile built without a
+    result of this batch is listed too: a result that could not be
+    written read as a clean tile (review 2026-12-23 part 2, T2)."""
     flagged = []
     for (lat, lon) in built:
         warnings = TCHECK.read_result(
             FNAMES.build_dir(lat, lon, tile.custom_build_dir), lat, lon,
             since,
         )
+        if warnings is None and expected:
+            warnings = [MISSING_CHECK]
         if warnings:
             flagged.append((FNAMES.short_latlon(lat, lon), warnings))
     if not flagged:
@@ -1798,6 +1820,17 @@ def worker_stall_hours():
                                     WORKER_STALL_HOURS))
     except ValueError:
         return WORKER_STALL_HOURS
+
+
+def native_crash(code):
+    """True for a worker exit code of a crash in native code: a Windows
+    exception status (0xC0000005 access violation, 0xC0000374 heap
+    corruption, 0xC00000FD stack overflow, ...) or SIGSEGV/SIGBUS."""
+    if code is None:
+        return False
+    if code < 0:
+        return -code in (7, 10, 11)  # SIGBUS (Linux 7, macOS 10), SIGSEGV
+    return code >= 0xC0000000
 
 
 def _worker_stalled(log_path, seen, now=None):
@@ -1899,7 +1932,8 @@ def _build_tile_list_parallel(tile, list_lat_lon, flags):
         except OSError:
             pass
     _remove_meshes_after_batch(tile, built, failed_tiles, flags[3])
-    _batch_summary(timer, len(list_lat_lon), failed_tiles, tile, built)
+    _batch_summary(timer, len(list_lat_lon), failed_tiles, tile, built,
+                   step3=flags[3])
     return 0 if _real_failures(failed_tiles) else 1
 
 
@@ -1971,6 +2005,7 @@ def _run_batch_phases(
     failed_tiles = []
     started = [0] * len(phases)
     needed = {}  # (lat, lon) -> needed Overpass when started
+    crashed = set()  # (lat, lon, phase) started again after a native crash
     # The phase with step 3, which igate holds back (#112).
     img_phase = next((k for (k, (_, flags, _)) in enumerate(phases)
                       if flags[3]), None) if igate else None
@@ -2118,6 +2153,25 @@ def _run_batch_phases(
                 if (p == img_phase and code == IMAGERY_EXIT_CODE
                         and igate.failed(lat, lon)):
                     queues[p].append((lat, lon))
+                    continue
+                if native_crash(code) and (lat, lon, p) not in crashed:
+                    # A worker died in native code (two in ~6,100 builds,
+                    # different tiles and commits, each built on a second
+                    # try): once more before it counts as failed, which
+                    # stops a chunk (review 2026-12-23 part 1, R2). Its
+                    # log is kept beside the new one.
+                    crashed.add((lat, lon, p))
+                    kept = log_path[:-4] + ".crash.log"
+                    try:
+                        os.replace(log_path, kept)
+                    except OSError:
+                        kept = log_path
+                    UI.lvprint(
+                        0, "WARNING: Tile", coords, "worker crashed",
+                        f"(exit code {code:#x}) in {phases[p][0]}:",
+                        "started once more; its output in", kept,
+                    )
+                    queues[p].insert(0, (lat, lon))
                     continue
                 if code == OVERPASS_EXIT_CODE:
                     step = BATCH_STEPS[0]

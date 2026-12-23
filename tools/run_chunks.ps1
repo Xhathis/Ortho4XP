@@ -1,6 +1,6 @@
 # tools\run_chunks.ps1 -Lists <list1>,<list2>,... [-Provider GO2] [-Zl 16] [-Python <exe>]
 #                      [-RefetchBefore YYYY-MM-DD[THH:MM]]
-#                      [-RebuildSince YYYY-MM-DDTHH:MM] [-MinFreeGB 300]
+#                      [-RebuildSince YYYY-MM-DDTHH:MM] [-MinFreeGB 300] [-NewRebuild]
 #
 # -RebuildSince: the rebuild's start, passed to Ortho4XP as O4_REBUILD_SINCE:
 # a tile whose DSF is older is still to be built, and the meshes next to it
@@ -27,9 +27,9 @@ param(
     [string]$Python = '',
     [string]$RefetchBefore = '',
     [string]$RebuildSince = '',
-    [int]$MinFreeGB = 300
+    [int]$MinFreeGB = 300,
+    [switch]$NewRebuild
 )
-if ($RebuildSince) { $env:O4_REBUILD_SINCE = $RebuildSince }
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $Python) {
     $Python = Join-Path $root 'venv\Scripts\python.exe'
@@ -42,6 +42,33 @@ function Say($m) {
     $line | Add-Content $summary
     Write-Host $line
 }
+# -RebuildSince and -RefetchBefore are saved in run_chunks.state.txt next
+# to the summary log at first use and read back by every later call: a
+# chunk started again without them (after a stop) would keep no rim meshes
+# and fetch no textures again (review 2026-12-23, R1). A value that differs
+# from the saved one is refused; -NewRebuild starts over. Delete the file
+# when the rebuild is done.
+$state = Join-Path (Split-Path $summary -Parent) 'run_chunks.state.txt'
+$saved = @{}
+if ((Test-Path $state) -and -not $NewRebuild) {
+    foreach ($l in Get-Content $state) { if ($l -match '^(\w+)=(.*)$') { $saved[$Matches[1]] = $Matches[2] } }
+}
+foreach ($k in 'RebuildSince', 'RefetchBefore') {
+    $v = Get-Variable $k -ValueOnly
+    if ($v) {
+        if ($saved[$k] -and $saved[$k] -ne $v) {
+            Write-Host "ERROR: -$k $v differs from $($saved[$k]) saved in $state (-NewRebuild to start over)"; exit 1
+        }
+        $saved[$k] = $v
+    } elseif ($saved[$k]) {
+        Set-Variable $k $saved[$k]
+    }
+}
+if ($RebuildSince -or $RefetchBefore) {
+    @("RebuildSince=$RebuildSince", "RefetchBefore=$RefetchBefore") | Set-Content $state -Encoding ascii
+    Say "rebuild settings (saved in $state): RebuildSince=$RebuildSince RefetchBefore=$RefetchBefore"
+}
+if ($RebuildSince) { $env:O4_REBUILD_SINCE = $RebuildSince }
 function Busy {
     Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
         Where-Object { $_.CommandLine -match 'Ortho4XP\.py|batch_run\.py|tile_lint\.py' }

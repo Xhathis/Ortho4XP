@@ -1799,7 +1799,7 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
                 # lake split near half and half could get each survey's
                 # level on its own side (review 2026-12-23, main 14)
                 steps = [dem_step(d) for d in alt_at.dems_over(
-                    polygon.bounds)]
+                    polygon)]
                 if steps:
                     step = (max(s[0] for s in steps),
                             max(s[1] for s in steps))

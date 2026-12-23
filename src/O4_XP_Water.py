@@ -314,6 +314,12 @@ PREVIEW_MAX_DEPTH = 500.0  # the preview is asked only where ETOPO has a
 PREVIEW_SHARE = 0.01  # shallow cells a preview needs for a mask
 
 
+class PreviewError(OSError):
+    """A sea preview's request failed (#250): imagery that did not come,
+    so a batch retries the tile later like a texture that failed, not a
+    broken DSF that stops the chunk (review 2026-12-23 part 1, R3)."""
+
+
 def _preview_shallow(tile, til_x, til_y, zoomlevel, provider_code, w):
     """True if the provider's preview of the texture (one piece, 4 levels
     lower) shows clear shallow water that w (the shore fade, or None)
@@ -334,8 +340,8 @@ def _preview_shallow(tile, til_x, til_y, zoomlevel, provider_code, w):
             # not "no image there": a failed request made the texture's
             # sea plain water beside neighbours keeping the photo (review
             # 2026-12-23 step 3, S5); the DSF build fails instead (#250)
-            raise OSError(f"the {provider_code} preview of texture"
-                          f" {til_y}_{til_x} could not be downloaded")
+            raise PreviewError(f"the {provider_code} preview of texture"
+                               f" {til_y}_{til_x} could not be downloaded")
         return False
     n = 256
     rgb = numpy.asarray(piece.convert("RGB").resize((n, n)), numpy.float32)

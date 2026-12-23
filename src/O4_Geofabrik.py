@@ -237,13 +237,24 @@ def read_index(path):
                              f"({type(e).__name__}: {e})")
 
 
+def index_max_age():
+    """Days before the index is fetched again: INDEX_MAX_AGE, or longer
+    while the extracts are held (a geofabrik_max_age above it): a new
+    index can name other regions for a tile, whose data would then be of
+    another date than its neighbours' (review 2026-12-23 part 2, G1)."""
+    try:
+        return max(INDEX_MAX_AGE, float(geofabrik_max_age))
+    except (TypeError, ValueError):
+        return INDEX_MAX_AGE
+
+
 def load_index(download=True):
     """The regions of Geofabrik's index, fetched when missing, old or
     broken. A download is checked before it replaces the old file, so a
     bad answer never stays for INDEX_MAX_AGE days."""
     path = index_path()
     old = (not os.path.isfile(path)
-           or time.time() - os.path.getmtime(path) > INDEX_MAX_AGE * 86400)
+           or time.time() - os.path.getmtime(path) > index_max_age() * 86400)
     fetched = False
     if old and download:
         try:
@@ -584,6 +595,21 @@ _UPDATE_CODE = ("import sys; from osmium.tools.pyosmium_up_to_date import main;"
                 " sys.exit(main())")
 
 
+UPDATE_DONE = "Downloaded until"  # pyosmium's line once a run wrote its file
+
+
+def update_complete(returncode, out):
+    """True when a pyosmium-up-to-date run ended normally: 0 (up to date),
+    or 1 (changes applied, more to come) with its own closing line. A
+    process killed from outside also exits 1 on Windows, its output file
+    cut short: renamed over the extract, a cut at a block boundary reads
+    without error and lacks the relations at the file's end (review
+    2026-12-23 part 2, G2)."""
+    if returncode == 0:
+        return True
+    return returncode == 1 and UPDATE_DONE in out
+
+
 def _update(path):
     """Apply Geofabrik's changes since the file's data time (in place,
     through a temp file), from the replication server the file names.
@@ -612,15 +638,16 @@ def _update(path):
                         timed_out = True
                         break
                     time.sleep(0.5)
-                complete = not timed_out and proc.returncode in (0, 1)
+                log.seek(0)
+                out = log.read().decode("utf-8", "replace")
+                complete = not timed_out and update_complete(
+                    proc.returncode, out)
             finally:
                 # Not on the exit code alone: on Windows a killed process
                 # exits 1, the code for "more changes to come" (Stop used
                 # to leave a temp file as big as the extract).
                 if not complete:
                     _remove_temp(tmp)
-            log.seek(0)
-            out = log.read().decode("utf-8", "replace")
         if not complete:
             why = (f"no end after {UPDATE_TIMEOUT} s" if timed_out
                    else f"exit {proc.returncode}")
