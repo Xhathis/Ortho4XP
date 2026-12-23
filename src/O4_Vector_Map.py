@@ -703,9 +703,13 @@ def include_sea(vector_map, tile):
     custom_coastline_dir = FNAMES.custom_coastline_dir(tile.lat, tile.lon)
     if os.path.isfile(custom_coastline):
         UI.vprint(1, "    * User defined custom coastline data detected.")
-        sea_layer.update_dicosm(
-            custom_coastline, input_tags=None, target_tags=None
-        )
+        if not sea_layer.update_dicosm(
+                custom_coastline, input_tags=None, target_tags=None):
+            # #257: the tile was built without it
+            UI.lvprint(0, "ERROR: the custom file", custom_coastline,
+                       "could not be read.")
+            UI.red_flag = True
+            return 0
         custom_source = True
     elif os.path.isdir(custom_coastline_dir):
         UI.vprint(
@@ -932,9 +936,13 @@ def include_water(vector_map, tile):
     custom_water_dir = FNAMES.custom_water_dir(tile.lat, tile.lon)
     if os.path.isfile(custom_water):
         UI.vprint(1, "    * User defined custom water data detected.")
-        water_layer.update_dicosm(
-            custom_water, input_tags=None, target_tags=None
-        )
+        if not water_layer.update_dicosm(
+                custom_water, input_tags=None, target_tags=None):
+            # #257: the tile was built without it
+            UI.lvprint(0, "ERROR: the custom file", custom_water,
+                       "could not be read.")
+            UI.red_flag = True
+            return 0
     elif os.path.isdir(custom_water_dir):
         UI.vprint(
             1, "    * User defined custom water data detected (multiple files)."

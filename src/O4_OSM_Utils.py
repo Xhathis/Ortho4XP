@@ -248,12 +248,13 @@ class OSM_layer:
                     pfile = bz2.open(osm_file_name, "rt", encoding="utf-8")
                 else:
                     pfile = open(osm_file_name, "r", encoding="utf-8")
-            except OSError:
-                UI.vprint(
-                    1,
-                    "    Could not open",
+            except OSError as e:
+                UI.lvprint(
+                    0,
+                    "ERROR: could not open",
                     osm_file_name,
-                    "for reading (corrupted ?).",
+                    "for reading:",
+                    e,
                 )
                 return 0
         elif isinstance(osm_input, bytes):
@@ -686,7 +687,22 @@ def OSM_queries_to_OSM_layer(
                        "queries or tags. Delete", cached_data_filename,
                        "to fetch it again.")
         UI.vprint(1, "    * Recycling OSM data from", cached_data_filename)
-        return osm_layer.update_dicosm(cached_data_filename, input_tags, target_tags)
+        try:
+            if osm_layer.update_dicosm(cached_data_filename, input_tags,
+                                       target_tags):
+                return 1
+        except (OSError, EOFError, ValueError) as e:  # a cut .bz2
+            UI.lvprint(1, "   ", cached_data_filename, ":", e)
+        if UI.red_flag:
+            return 0
+        # #257: a cache that cannot be read (held by another program, cut)
+        # returned 0 without the flag, and step 1 went on without the
+        # layer: no lakes, no sea, or no levelled roads (review 2026-12-23
+        # step 1, V1). It is made again from the extract or Overpass.
+        osm_layer.__init__()
+        UI.lvprint(1, "   WARNING: the cached OSM", cached_suffix,
+                   "layer of", FNAMES.short_latlon(lat, lon),
+                   "could not be read: it is made again.")
     if cached_suffix and _layer_from_extract(
             queries, osm_layer, lat, lon, input_tags, target_tags,
             cached_suffix, cached_data_filename,
@@ -727,7 +743,11 @@ def _download_layer(queries, osm_layer, lat, lon, input_tags, target_tags,
             return 0
         if response:
             _note_old_data(cached_suffix, lat, lon, [_last_source()])
-            osm_layer.update_dicosm(response, input_tags, target_tags)
+            if not osm_layer.update_dicosm(response, input_tags,
+                                           target_tags):
+                # #257: a cut answer is no layer
+                return _overpass_layer_failed(
+                    cached_suffix, "the combined request", fallback)
             if cached_suffix:
                 osm_layer.write_to_file(cached_data_filename, statements,
                                         tags_of_interest)
@@ -761,7 +781,8 @@ def _download_layer(queries, osm_layer, lat, lon, input_tags, target_tags,
         if not response:
             return _overpass_layer_failed(cached_suffix, query, fallback)
         sources.append(_last_source())
-        osm_layer.update_dicosm(response, input_tags, target_tags)
+        if not osm_layer.update_dicosm(response, input_tags, target_tags):
+            return _overpass_layer_failed(cached_suffix, query, fallback)
     _note_old_data(cached_suffix, lat, lon, sources)
     if cached_suffix:
         osm_layer.write_to_file(cached_data_filename,
