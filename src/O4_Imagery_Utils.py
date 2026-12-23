@@ -64,6 +64,14 @@ incomplete_imgs = {}
 # provider answered "no data" (404) at every zoom level asked; a retry
 # cannot fill them (#116).
 no_data_imgs = {}
+# What a partly white texture left on disk, to delete before the retry:
+# {tile coords: set of JPG paths} and {tile coords: set of DDS names}.
+# A JPG filed by provider (imagery_dir=code: FO, DF, GL, ...) is not under
+# the tile's imagery folder, and a combined provider's DDS (DFA) is not
+# named like its layers' JPGs: both survived the retry (review
+# 2026-12-23 step 3, S1; #249).
+white_jpg_paths = {}
+white_dds_names = {}
 # Textures with parts taken COARSE_NOTE_FROM or more zoom levels below the
 # one asked: {tile coords: {file name: coarsest zoom level used}} (#116).
 coarse_imgs = {}
@@ -2246,6 +2254,7 @@ def _take_whole(tile_coords, name, rec, code, image):
             lst = d.get(tile_coords, [])
             while name in lst:
                 lst.remove(name)
+        white_jpg_paths.get(tile_coords, set()).discard(out_file)
     return 1
 
 
@@ -3494,6 +3503,8 @@ def download_jpeg_ortho(
             "(even at lower ZL), it was filled with white there.",
         )
         incomplete_imgs.setdefault(tile_coords, []).append(file_name)
+        white_jpg_paths.setdefault(tile_coords, set()).add(
+            os.path.join(file_dir, file_name))
         if report.only_no_data():
             no_data_imgs.setdefault(tile_coords, []).append(file_name)
     if report.down_sample >= COARSE_NOTE_FROM:
@@ -3693,11 +3704,17 @@ def build_jpeg_ortho(
                         + provider_code
                         + ")",
                     )
+                    coords = FNAMES.short_latlon(tile.lat, tile.lon)
                     if not download_jpeg_ortho(
                         true_file_dir, true_file_name, *true_texture_attributes,
-                        tile_coords=FNAMES.short_latlon(tile.lat, tile.lon),
+                        tile_coords=coords,
                     ):
                         return 0
+                    if true_file_name in incomplete_imgs.get(coords, ()):
+                        # the combined texture's DDS goes with it (#249)
+                        white_dds_names.setdefault(coords, set()).add(
+                            FNAMES.dds_file_name_from_attributes(
+                                *texture_attributes))
                 else:
                     UI.vprint(
                         2,
