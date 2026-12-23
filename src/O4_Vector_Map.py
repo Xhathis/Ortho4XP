@@ -1035,6 +1035,7 @@ def include_water(vector_map, tile):
             area_limit=min_water_area,
             simplify=tile.water_simplification * GEO.m_to_lat,
             check=True,
+            whole_area=True,
         )
     if not sea_equiv_area.is_empty:
         UI.vprint(
@@ -1064,6 +1065,7 @@ def include_water(vector_map, tile):
             area_limit=min_water_area,
             simplify=tile.water_simplification * GEO.m_to_lat,
             check=True,
+            whole_area=True,
         )
     # Written also when empty, so that step 2 never reads the lakes of an
     # earlier step 1 (#148).
