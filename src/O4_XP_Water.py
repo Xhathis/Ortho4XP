@@ -294,7 +294,7 @@ def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
             (n, n), Image.Resampling.BOX), dtype=numpy.float32)
         m_cell = _metres_per_cell(til_x, til_y, zoomlevel, n)
         (lighter, clear) = DEPTH.photo_weights(small, xp, m_cell)
-        if not DEPTH.photo_trusted(tile_lat):
+        if not DEPTH.photo_trusted_at(float(numpy.mean(lat))):
             # ETOPO alone says shallow there; the clear-water test stays
             lighter = numpy.zeros_like(lighter)
         s = DEPTH.shallow_weights(d, lighter, clear)
@@ -373,7 +373,7 @@ def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
     shallow = d is not None and (d < FADE_SEEN).any() and (
         w is None or (numpy.minimum(w, d) < FADE_SEEN).any())
     if (not shallow and DEPTH.sea_depth_fade
-            and DEPTH.photo_trusted(tile.lat)):
+            and DEPTH.photo_trusted_at(float(numpy.mean(lat)))):
         depth = DEPTH.depths(tile.lat, tile.lon, lat[::8], lon[::8])
         if depth is None or float(depth.min()) < PREVIEW_MAX_DEPTH:
             shallow = _preview_shallow(tile, til_x, til_y, zoomlevel,

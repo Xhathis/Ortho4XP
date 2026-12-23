@@ -110,8 +110,19 @@ def etopo_name(lat, lon):
 
 
 def photo_trusted(tile_lat):
-    """True if the photo may say where the sea is shallow (PHOTO_LAT)."""
+    """True if the photo may say where the sea is shallow (PHOTO_LAT), by
+    the tile's middle."""
     return abs(tile_lat + 0.5) < PHOTO_LAT
+
+
+def photo_trusted_at(lat):
+    """photo_trusted by a texture's own latitude (its centre, degrees): by
+    the tile's middle the rule switched along the tile border nearest
+    PHOTO_LAT (40 S between -40 and -41 at Cook Strait), the two tiles
+    each converting their half of a border texture by another rule
+    (review 2026-12-23 step 3, S9; #269). By the texture, both tiles
+    decide alike."""
+    return abs(lat) < PHOTO_LAT
 
 
 def _bounds(lat, lon):
