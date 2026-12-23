@@ -20,6 +20,7 @@ import O4_Geofabrik as GEOFABRIK
 import O4_Mesh_Utils as MESH
 import O4_Mask_Utils as MASK
 import O4_DSF_Utils as DSF
+import O4_XP_Water as XPW
 import O4_Overlay_Utils as OVL
 import O4_XP_Airports as XPAPT
 import O4_Tile_Check as TCHECK
@@ -345,7 +346,7 @@ def build_tile(tile, white_retry_follows=False):
     CF.inland_water.pop(tile_coords, None)
     CF.all_water.pop(tile_coords, None)
     CF.max_altitude.pop(tile_coords, None)
-    dsf_result = {"ok": 0}
+    dsf_result = {"ok": 0, "preview_failed": None}
 
     def _build_dsf():
         # Runs in a thread: record the outcome, since an exception or a
@@ -353,6 +354,9 @@ def build_tile(tile, white_retry_follows=False):
         # activated.
         try:
             dsf_result["ok"] = DSF.build_dsf(tile, download_queue)
+        except XPW.PreviewError as e:
+            dsf_result["preview_failed"] = str(e)
+            UI.lvprint(0, f"ERROR: building the DSF failed: {e}.")
         except Exception:
             UI.lvprint(0, "ERROR: building the DSF failed:")
             UI.lvprint(0, traceback.format_exc())
@@ -425,7 +429,10 @@ def build_tile(tile, white_retry_follows=False):
     # inactive makes the tile count as failed (CLI exit 1, batch summary);
     # a rerun of step 3 only fetches what is missing.
     problems = []
-    if not dsf_result["ok"]:
+    preview_failed = dsf_result["preview_failed"]
+    if preview_failed:
+        problems.append(f"the DSF could not be built: {preview_failed}")
+    elif not dsf_result["ok"]:
         problems.append("the DSF could not be built")
     if failed_downloads:
         problems.append(f"{len(failed_downloads)} texture(s) not downloaded")
@@ -471,8 +478,12 @@ def build_tile(tile, white_retry_follows=False):
         # tries the tile again later (#112).
         # Not for a hole in the provider's coverage (#116): retrying is
         # useless, and counted as an outage it paused the whole batch.
+        # A failed sea preview is imagery that did not come, too: the
+        # DSF stopped only for it.
         imagery_gave_up = not no_data and only_imagery_missing(
-            dsf_result["ok"], IMG.failed_conversions, failed_downloads,
+            dsf_result["ok"] or bool(preview_failed),
+            IMG.failed_conversions,
+            failed_downloads or ([preview_failed] if preview_failed else []),
             white_imgs,
         )
         UI.lvprint(
