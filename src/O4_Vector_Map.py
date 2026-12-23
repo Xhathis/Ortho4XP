@@ -388,7 +388,9 @@ def include_airports(vector_map, tile):
         UI.lvprint(
             0,
             "   ERROR: Elevation data:",
-            str(e) + ". The tile would be flat, stopping.",
+            str(e) + (". Stopping: build the tile again when the data"
+                      " service answers." if isinstance(e, DEM.NeighbourDEMError)
+                      else ". The tile would be flat, stopping."),
         )
         UI.red_flag = True
         return (0, 0)
@@ -1040,13 +1042,21 @@ def include_water(vector_map, tile):
     alt_at = DEM.AreaAltitudes(
         tile.dem, tile.lat, tile.lon,
         lambda lat, lon: neighbour_dem_setting(tile, lat, lon),
+        required=lambda lat, lon: built_neighbour_dem_setting(
+            tile, lat, lon) is not None,
     )
-    lakes = VECT.lake_levels(
-        (VECT.cut_to_tile(pol, -1, 2, -1, 2) for pol in lake_candidates),
-        tile.dem,
-        min_water_area,
-        alt_at,
-    )
+    try:
+        lakes = VECT.lake_levels(
+            (VECT.cut_to_tile(pol, -1, 2, -1, 2) for pol in lake_candidates),
+            tile.dem,
+            min_water_area,
+            alt_at,
+        )
+    except DEM.DEMError as e:
+        UI.lvprint(0, "   ERROR: Elevation data:", str(e) + ". Stopping:",
+                   "build the tile again when the data service answers.")
+        UI.red_flag = True
+        return 0
     del alt_at
     UI.vprint(1, "      Lakes levelled flat:", len(lakes))
     try:

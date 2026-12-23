@@ -52,6 +52,14 @@ class DEMError(Exception):
     """
 
 
+class NeighbourDEMError(DEMError):
+    """A neighbour's elevation that this tile's step 1 needs (the shared
+    edge line, #239; lakes across the border, #233) could not be read:
+    building on with the tile's own data would leave a step at the border
+    the neighbour does not have (review 2026-12-23, finding 4). The tile
+    fails, to be built again when the data service answers (#245)."""
+
+
 ################################################################################
 class DEM:
     def __init__(
@@ -300,11 +308,13 @@ class DEM:
                         if not has_relief(dem.alt_dem, dem.nodata):
                             dem = None  # sea: no tile is built there
                     except (DEMError, OSError, ValueError, RuntimeError) as e:
-                        UI.vprint(1, "    NOTE: the elevation of neighbour",
-                                  FNAMES.short_latlon(lat, lon), "could not",
-                                  f"be read ({e}): the shared edge is this",
-                                  "tile's own.")
-                        dem = None
+                        # the neighbour has a tile config: it is built,
+                        # and needs its data too (#245)
+                        raise NeighbourDEMError(
+                            "the elevation of neighbour tile "
+                            f"{FNAMES.short_latlon(lat, lon)} could not be "
+                            f"read ({e}): the shared edge would differ"
+                        ) from e
                 loaded[(i, j)] = dem
             return loaded[(i, j)]
 
@@ -493,10 +503,13 @@ class AreaAltitudes:
     3x3 tiles.
     """
 
-    def __init__(self, tile_dem, lat, lon, source_of):
+    def __init__(self, tile_dem, lat, lon, source_of, required=None):
         self.lat = lat
         self.lon = lon
         self.source_of = source_of
+        # required(lat, lon): the neighbour is built (has a tile config);
+        # its elevation must then be read (#245)
+        self.required = required
         self.dems = {(0, 0): tile_dem}
 
     def dem(self, i, j):
@@ -514,9 +527,16 @@ class AreaAltitudes:
                 try:
                     dem = DEM(lat, lon, source, fill_nodata, margin=False)
                 except (DEMError, OSError, ValueError, RuntimeError) as e:
-                    UI.vprint(1, "      NOTE: it could not be read",
-                              f"({e}): those lakes are levelled from",
-                              "this tile's part.")
+                    if self.required and self.required(lat, lon):
+                        raise NeighbourDEMError(
+                            "the elevation of neighbour tile "
+                            f"{FNAMES.short_latlon(lat, lon)} could not be "
+                            f"read ({e}): a lake across the border would "
+                            "get another level"
+                        ) from e
+                    UI.lvprint(1, "      NOTE: it could not be read",
+                               f"({e}): those lakes are levelled from",
+                               "this tile's part.")
             self.dems[(i, j)] = dem
         return self.dems[(i, j)]
 
