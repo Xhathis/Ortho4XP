@@ -920,7 +920,8 @@ def _build_tile_list_sequential(tile, list_lat_lon, flags):
         todo = [(lat, lon) for (lat, lon) in todo
                 if FNAMES.short_latlon(lat, lon) not in failed]
     _remove_meshes_after_batch(tile, built, failed_tiles, flags[3])
-    _batch_summary(timer, len(list_lat_lon), failed_tiles, tile, built)
+    _batch_summary(timer, len(list_lat_lon), failed_tiles, tile, built,
+                   step3=flags[3])
     if IMG.incomplete_imgs:
         UI.lvprint(
             0,
@@ -1719,7 +1720,11 @@ def _remove_from_todo_map(lat, lon):
         pass
 
 
-def _batch_summary(timer, nbr_tiles, not_built, tile=None, built=()):
+MISSING_CHECK = "no tile check result from this batch (see its log)"
+
+
+def _batch_summary(timer, nbr_tiles, not_built, tile=None, built=(),
+                   step3=False):
     UI.lvprint(
         0, "Batch process completed in", UI.nicer_timer(time.time() - timer)
     )
@@ -1735,18 +1740,24 @@ def _batch_summary(timer, nbr_tiles, not_built, tile=None, built=()):
     for (coords, step) in failed_tiles:
         UI.lvprint(0, f"   FAILED: {coords} in step {step}")
     if tile is not None:
-        _tile_check_summary(tile, built, timer)
+        _tile_check_summary(tile, built, timer,
+                            expected=step3 and UI.tile_check)
 
 
-def _tile_check_summary(tile, built, since):
+def _tile_check_summary(tile, built, since, expected=False):
     """The tile check warnings of this batch's step 3 (#157), also of
-    those made by worker processes: each wrote its tile's result file."""
+    those made by worker processes: each wrote its tile's result file.
+    expected: step 3 ran with the check on, so a tile built without a
+    result of this batch is listed too: a result that could not be
+    written read as a clean tile (review 2026-12-23 part 2, T2)."""
     flagged = []
     for (lat, lon) in built:
         warnings = TCHECK.read_result(
             FNAMES.build_dir(lat, lon, tile.custom_build_dir), lat, lon,
             since,
         )
+        if warnings is None and expected:
+            warnings = [MISSING_CHECK]
         if warnings:
             flagged.append((FNAMES.short_latlon(lat, lon), warnings))
     if not flagged:
@@ -1921,7 +1932,8 @@ def _build_tile_list_parallel(tile, list_lat_lon, flags):
         except OSError:
             pass
     _remove_meshes_after_batch(tile, built, failed_tiles, flags[3])
-    _batch_summary(timer, len(list_lat_lon), failed_tiles, tile, built)
+    _batch_summary(timer, len(list_lat_lon), failed_tiles, tile, built,
+                   step3=flags[3])
     return 0 if _real_failures(failed_tiles) else 1
 
 
