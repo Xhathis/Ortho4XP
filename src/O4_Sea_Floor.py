@@ -193,6 +193,12 @@ def _emodnet(lat, lon):
                    f"({type(e).__name__}: {e}).")
         raise SeaFloorError(f"no EMODnet depth for tile"
                             f" {FNAMES.short_latlon(lat, lon)}") from e
+    # in the log: a tile at 0% beside neighbours with most of theirs is
+    # the sign of a degraded answer kept for good (review 2026-12-23,
+    # finding 9)
+    UI.lvprint(1, "     EMODnet has depths for",
+               f"{100 * float(numpy.isfinite(arr).mean()):.0f}% of tile",
+               FNAMES.short_latlon(lat, lon) + "'s extract.")
     return (arr, gt)
 
 

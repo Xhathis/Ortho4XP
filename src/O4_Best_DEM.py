@@ -423,8 +423,10 @@ def make_tile(lat, lon, hgt_file, session=None):
         # a neighbour's worker in a parallel batch may make this
         # tile's file at the same time, and read it (#239)
         FNAMES.finish_temp_file(tmp, path)
-        UI.vprint(1, "    Best terrain for tile", tile + ":",
-                  ", ".join(used) + ".")
+        # in the log: a tile with more Viewfinder than its neighbours had
+        # a source missing when made (review 2026-12-23, finding 5)
+        UI.lvprint(1, "    Best terrain for tile", tile + ":",
+                   ", ".join(used) + ".")
         return OK
     except (requests.RequestException, RuntimeError, OSError,
             ValueError, KeyError) as e:

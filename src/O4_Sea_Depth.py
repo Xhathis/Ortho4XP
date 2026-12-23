@@ -162,8 +162,8 @@ def _make_tile_once(lat, lon):
     return True
 
 
-def _grid(lat, lon, consequence="its sea colour fades by the distance"
-          " to the shore only."):
+def _grid(lat, lon, consequence="its textures over the sea are not"
+          " converted."):
     """(array, bounds) of the tile's elevations (m, the sea negative), or
     None if they cannot be had (logged once, with consequence: what the
     caller does without them)."""
@@ -320,9 +320,15 @@ def depths(tile_lat, tile_lon, lat, lon):
     latitudes and longitudes, or None (the setting off, or no depth)."""
     if not sea_depth_fade:
         return None
-    g = _grid(tile_lat, tile_lon)
+    g = _grid(tile_lat, tile_lon, "its textures over the sea are not"
+              " converted, the tile is to be built again.")
     if g is None:
-        return None
+        # Fading by the distance to the shore alone gave the tile another
+        # sea colour than its neighbours' while ETOPO was down: the
+        # conversion fails instead, as colour_field's without its
+        # reference, and the tile is built again (#246).
+        raise OSError("no sea depth (ETOPO) for tile "
+                      + FNAMES.short_latlon(tile_lat, tile_lon))
     (a, b) = g
     (h, w) = a.shape
     c = numpy.clip((lon - b[0]) / (b[2] - b[0]) * w - 0.5, 0, w - 1.000001)

@@ -421,3 +421,14 @@ def test_old_best_file_is_made_again(world, monkeypatch):
     # made by today's rules: kept
     assert BEST.ensure(LAT, LON, world) == BEST.OK
     assert made == [(LAT, LON)]
+
+
+def test_failed_hgt_download_stops_before_the_file_is_made(world, monkeypatch):
+    # #247: the HGT fills the model's gaps; without it they stayed 0 m pits
+    made = []
+    monkeypatch.setattr(BEST, "ensure", lambda *a, **k: made.append(1))
+    monkeypatch.setattr(DEM, "ensure_elevation", lambda *a, **k: 0)
+    monkeypatch.setattr(DEM, "viewfinder_no_land", lambda lat, lon: False)
+    with pytest.raises(DEM.DEMError, match="gaps"):
+        DEM.DEM(LAT, LON, LONG_NAME)
+    assert made == []
