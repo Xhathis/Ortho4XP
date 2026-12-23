@@ -58,3 +58,16 @@ def test_neighbour_dds_of_missing_and_white_textures_go(tmp_path, monkeypatch):
     white = FNAMES.jpeg_file_name_from_attributes(1064, 2000, 16, "GO2")
     assert TILE._delete_neighbour_dds(tile, [], [white]) == 1
     assert not again[0].exists()
+
+
+def test_unreadable_lake_file_warns(tmp_path, monkeypatch):
+    # #256: absent (older step 1) stays quiet, unreadable warns
+    import O4_Vector_Utils as VECT
+    said = []
+    monkeypatch.setattr(VECT.UI, "lvprint", lambda *a, **k: said.append(a))
+    assert VECT.read_lake_levels(str(tmp_path / "none.json")) == []
+    assert not said
+    bad = tmp_path / "cut.json"
+    bad.write_text("[[12.0, \"0103", encoding="utf-8")
+    assert VECT.read_lake_levels(str(bad)) == []
+    assert said and "WARNING" in said[0][1]
