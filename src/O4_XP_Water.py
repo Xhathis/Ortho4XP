@@ -323,10 +323,19 @@ def _preview_shallow(tile, til_x, til_y, zoomlevel, provider_code, w):
     if (provider is None or provider.get("grid_type") != "webmercator"
             or zoomlevel < 4 or til_x % 16 or til_y % 16):
         return False
-    (ok, piece) = IMG.get_wmts_image(zoomlevel - 4, til_x // 16, til_y // 16,
-                                     provider, IMG.requests.Session(),
-                                     fallback=False, max_down_sample=0)
+    report = IMG.ImageryReport()
+    with IMG.requests.Session() as session:
+        (ok, piece) = IMG.get_wmts_image(zoomlevel - 4, til_x // 16,
+                                         til_y // 16, provider, session,
+                                         report=report, fallback=False,
+                                         max_down_sample=0)
     if not ok:
+        if report.failed:
+            # not "no image there": a failed request made the texture's
+            # sea plain water beside neighbours keeping the photo (review
+            # 2026-12-23 step 3, S5); the DSF build fails instead (#250)
+            raise OSError(f"the {provider_code} preview of texture"
+                          f" {til_y}_{til_x} could not be downloaded")
         return False
     n = 256
     rgb = numpy.asarray(piece.convert("RGB").resize((n, n)), numpy.float32)

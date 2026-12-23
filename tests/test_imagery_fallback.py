@@ -260,3 +260,46 @@ def test_blank_share():
     im.paste((0, 0, 0, 0), (0, 0, 10, 5))
     assert IMG.blank_share(im) == 0.5
     assert IMG.blank_share(Image.new("RGB", (4, 4), (0, 0, 0))) == 1
+
+
+def test_wrong_size_piece_is_a_failed_piece(monkeypatch):
+    # #251: a 1 x 1 answer was pasted at the corner, the rest black
+    def request(width, height, url, headers, session):
+        return (1, Image.new("RGBA", (1, 1), (0, 0, 0, 0)))
+
+    monkeypatch.setattr(IMG, "http_request_to_image", request)
+    monkeypatch.setattr(IMG, "providers_dict", {"T": provider("T")})
+    monkeypatch.setattr(IMG, "imagery_fallback", [])
+    report = IMG.ImageryReport()
+    (ok, im) = IMG.get_wmts_image(15, 100, 100, IMG.providers_dict["T"],
+                                  None, report)
+    assert not ok and report.failed == 1 and report.no_data == 0
+    assert im.size == (256, 256)
+
+
+def test_failed_choice_piece_is_noted(monkeypatch):
+    # #254: a piece choice that lost a candidate to a failed download is
+    # noted (#241's NOTE); a 404 is not, nor a fetch outside a choice
+    answers = {"fail": (0, "<Response [503]>"), "404": (0, "<Response [404]>")}
+    state = {}
+
+    def request(width, height, url, headers, session):
+        return answers[state["a"]]
+
+    monkeypatch.setattr(IMG, "http_request_to_image", request)
+    monkeypatch.setattr(IMG, "providers_dict", {"T": provider("T")})
+    fails = set()
+    (IMG._choice_state.fails, IMG._choice_state.kind) = (fails, "snow_free")
+    try:
+        state["a"] = "404"
+        IMG._choice_piece(15, 1, 1, IMG.providers_dict["T"], None,
+                          fallback=False, max_down_sample=0)
+        assert not fails
+        state["a"] = "fail"
+        IMG._choice_piece(15, 1, 1, IMG.providers_dict["T"], None,
+                          fallback=False, max_down_sample=0)
+        assert fails == {"snow_free"}
+    finally:
+        IMG._choice_state.fails = None
+    IMG._choice_piece(15, 1, 1, IMG.providers_dict["T"], None,
+                      fallback=False, max_down_sample=0)

@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -64,6 +65,14 @@ incomplete_imgs = {}
 # provider answered "no data" (404) at every zoom level asked; a retry
 # cannot fill them (#116).
 no_data_imgs = {}
+# What a partly white texture left on disk, to delete before the retry:
+# {tile coords: set of JPG paths} and {tile coords: set of DDS names}.
+# A JPG filed by provider (imagery_dir=code: FO, DF, GL, ...) is not under
+# the tile's imagery folder, and a combined provider's DDS (DFA) is not
+# named like its layers' JPGs: both survived the retry (review
+# 2026-12-23 step 3, S1; #249).
+white_jpg_paths = {}
+white_dds_names = {}
 # Textures with parts taken COARSE_NOTE_FROM or more zoom levels below the
 # one asked: {tile coords: {file name: coarsest zoom level used}} (#116).
 coarse_imgs = {}
@@ -1698,6 +1707,15 @@ def get_wmts_image(tilematrix, til_x, til_y, provider, http_session,
         (success, data) = http_request_to_image(
             width, height, url, request_headers, http_session
         )
+        if success and data.size != (width, height):
+            # A smaller answer (a 1 x 1 placeholder, say) was pasted at the
+            # piece's corner and the rest left black, the texture counted
+            # complete (review 2026-12-23 step 3, S6). Every provider in
+            # use answers its tile_size; anything else is a failed piece
+            # (#251).
+            UI.vprint(2, "Server sent an image of", data.size, "instead of",
+                      (width, height), ":", url)
+            (success, data) = (0, "[wrong size]")
         if success and not down_sample:
             if (fallback and report is not None and report.takes_offers
                     and provider.get("grid_type") == "webmercator"
@@ -2246,6 +2264,7 @@ def _take_whole(tile_coords, name, rec, code, image):
             lst = d.get(tile_coords, [])
             while name in lst:
                 lst.remove(name)
+        white_jpg_paths.get(tile_coords, set()).discard(out_file)
     return 1
 
 
@@ -2326,6 +2345,40 @@ def _run_jobs(task, jobs, workers):
     return done[0]
 
 
+TEXTURE_NAME = re.compile(r"^(\d+)_(\d+)_(.+?)(\d{2})(?:\.jpg)?$")
+
+
+def attrs_from_name(name):
+    """(til_x_left, til_y_top, zoomlevel, provider code) of a texture's
+    JPG name ("{til_y}_{til_x}_{code}{zl}.jpg"), or None."""
+    m = TEXTURE_NAME.match(name)
+    if not m:
+        return None
+    return (int(m.group(2)), int(m.group(1)), int(m.group(4)), m.group(3))
+
+
+def record_swaps(tile):
+    """{JPG name: provider} of the textures the tile's imagery record notes
+    as taken whole for snow (snow_free)."""
+    if not getattr(tile, "build_dir", None):
+        return {}
+    path = FNAMES.imagery_record_file(tile.build_dir, tile.lat, tile.lon)
+    try:
+        with open(path, encoding="utf-8") as f:
+            textures = json.load(f).get("textures", {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+    out = {}
+    for (name, entry) in textures.items():
+        code = entry.get("snow_free") if isinstance(entry, dict) else None
+        attrs = attrs_from_name(name)
+        if not code or attrs is None:
+            continue
+        jpg = name if name.endswith(".jpg") else name + ".jpg"
+        out[jpg] = code
+    return out
+
+
 def snow_free_regions(tile, workers=1):
     """Give each group of adjacent snowy textures of this run one provider
     (#203), and the textures of a higher zoom level the provider of the
@@ -2341,6 +2394,16 @@ def snow_free_regions(tile, workers=1):
     swaps = snow_free_imgs.get(tile_coords, {})
     fixed = {n: a for (n, (_, a)) in shared_imgs.get(tile_coords, {}).items()
              if n in swaps and n not in seen}
+    # #252: the swaps of earlier runs of this tile (a retry downloads only
+    # the textures still missing) are fixed members too, as the record has
+    # them; a retried texture joined no region before (review 2026-12-23
+    # step 3, S3)
+    earlier = {n: c for (n, c) in record_swaps(tile).items()
+               if n not in seen and n not in fixed and n not in swaps}
+    if earlier:
+        swaps = dict(swaps) | earlier
+        for n in earlier:
+            fixed[n] = attrs_from_name(n)
     jobs = snow_regions({n: r["attrs"] for (n, r) in snowy.items()} | fixed,
                         swaps,
                         joiners={n for (n, r) in snowy.items()
@@ -2390,7 +2453,8 @@ def snow_free_regions(tile, workers=1):
             n: seen[n] for n in followed}
         more = snow_regions({n: r["attrs"] for (n, r) in again.items()}
                             | fixed,
-                            snow_free_imgs.get(tile_coords, {}),
+                            dict(snow_free_imgs.get(tile_coords, {}))
+                            | earlier,
                             joiners={n for (n, r) in again.items()
                                      if r.get("blue") and n not in followed},
                             light={n for (n, r) in again.items()
@@ -2753,6 +2817,27 @@ def ring_field(own, alt, block, have, cells=8, keep_water=False):
     return alt + up
 
 
+# The texture whose piece choices (grey_placeholders, snow_free pieces)
+# run in this thread notes there which choice lost a candidate piece to
+# a failed download (#254); the choices run in the texture's own thread.
+_choice_state = threading.local()
+
+
+def _choice_piece(tilematrix, til_x, til_y, provider, http_session,
+                  **kwargs):
+    """get_wmts_image for a piece choice: a piece that failed (not "no
+    image there") is noted in this thread's choice fails, so the texture
+    gets #241's NOTE instead of silently keeping its own piece (review
+    2026-12-23 step 3, S4)."""
+    report = ImageryReport()
+    (ok, im) = get_wmts_image(tilematrix, til_x, til_y, provider,
+                              http_session, report=report, **kwargs)
+    fails = getattr(_choice_state, "fails", None)
+    if not ok and report.failed and fails is not None:
+        fails.add(getattr(_choice_state, "kind", "pieces"))
+    return (ok, im)
+
+
 def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
     """Replace the snow blocks of big_image (snow_blocks) by the pieces of
     the first imagery_fallback provider that has them all at this very
@@ -2786,7 +2871,7 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
                     return used
                 (got, complete) = ({}, True)
                 for (r, c) in block:
-                    (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt,
+                    (ok, im) = _choice_piece(zoomlevel, x0 + c, y0 + r, alt,
                                               session, fallback=False,
                                               max_down_sample=0)
                     if not ok or not has_detail(im):
@@ -2823,7 +2908,7 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
                                                 (c + 1) * size, (r + 1) * size))
                     if snow_share(own_piece) < PIECE_EDGE_SNOW:
                         continue
-                    (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt,
+                    (ok, im) = _choice_piece(zoomlevel, x0 + c, y0 + r, alt,
                                               session, fallback=False,
                                               max_down_sample=0)
                     if ok and has_detail(im) and \
@@ -2843,7 +2928,7 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
                     for c in range(c0, c1):
                         im = got.get((r, c))
                         if im is None:
-                            (ok, im) = get_wmts_image(
+                            (ok, im) = _choice_piece(
                                 zoomlevel, x0 + c, y0 + r, alt, session,
                                 fallback=False, max_down_sample=0)
                             if not ok:
@@ -2940,7 +3025,7 @@ def _grey_pieces(big_image, tilbox, zoomlevel, provider, water,
     try:
         # the whole texture four levels lower is one piece: the
         # placeholder is gone there, sea ice and glaciers are not
-        (ok, ref) = get_wmts_image(zoomlevel - 4, x0 // 16, y0 // 16,
+        (ok, ref) = _choice_piece(zoomlevel - 4, x0 // 16, y0 // 16,
                                    provider, session, fallback=False,
                                    max_down_sample=0)
         if not ok or blank_share(ref) > 0.5:
@@ -3027,7 +3112,7 @@ def _clean_alt_pieces(keys, alt, x0, y0, zoomlevel, session,
     have real detail (has_detail)."""
     got = {}
     for (r, c) in keys:
-        (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt, session,
+        (ok, im) = _choice_piece(zoomlevel, x0 + c, y0 + r, alt, session,
                                   fallback=False, max_down_sample=0)
         if not ok or blank_share(im) > 0.5:
             continue
@@ -3048,7 +3133,7 @@ def _clean_alt_pieces(keys, alt, x0, y0, zoomlevel, session,
 def _alt_fetch(alt, x0, y0, zoomlevel, session):
     """fetch(row, col) for _paste_grey: alt's piece, None if it has none."""
     def fetch(r, c):
-        (ok, im) = get_wmts_image(zoomlevel, x0 + c, y0 + r, alt, session,
+        (ok, im) = _choice_piece(zoomlevel, x0 + c, y0 + r, alt, session,
                                   fallback=False, max_down_sample=0)
         return im if ok and blank_share(im) <= 0.5 else None
     return fetch
@@ -3414,17 +3499,23 @@ def download_jpeg_ortho(
         (success, big_image) = build_texture_from_tilbox(
             tilbox_mod, zoomlevel + zoom_shift, provider, report=report
         )
+        fails = set()  # choices a failed candidate download left (#241)
         if (grey_placeholders and success and not UI.red_flag
                 and super_resol_factor == 1):
             # before the snow and sharpness choices: the grain reads as
             # snow and as detail
-            used = _grey_pieces(big_image, tilbox_mod, zoomlevel, provider,
-                                grey_water(tile_coords, til_x_left,
-                                           til_y_top, zoomlevel),
-                                land_too=not snow_possible(tile_coords))
+            (_choice_state.fails, _choice_state.kind) = (
+                fails, "grey_placeholders")
+            try:
+                used = _grey_pieces(
+                    big_image, tilbox_mod, zoomlevel, provider,
+                    grey_water(tile_coords, til_x_left, til_y_top,
+                               zoomlevel),
+                    land_too=not snow_possible(tile_coords))
+            finally:
+                _choice_state.fails = None
             if used:
                 grey_pieces.setdefault(tile_coords, {})[file_name] = used
-        fails = set()  # choices a failed candidate download left (#241)
         if (snow_free_imagery and success and not UI.red_flag
                 and snow_possible(tile_coords)):
             own_snow = snow_share(big_image)
@@ -3443,8 +3534,14 @@ def download_jpeg_ortho(
                 snow_free_imgs.setdefault(
                     tile_coords, {})[file_name] = code
             elif not UI.red_flag:
-                used = _snow_free_pieces(big_image, tilbox_mod,
-                                         zoomlevel + zoom_shift, provider)
+                (_choice_state.fails, _choice_state.kind) = (
+                    fails, "snow_free")
+                try:
+                    used = _snow_free_pieces(big_image, tilbox_mod,
+                                             zoomlevel + zoom_shift,
+                                             provider)
+                finally:
+                    _choice_state.fails = None
                 if used:
                     snow_free_pieces.setdefault(
                         tile_coords, {})[file_name] = used
@@ -3494,6 +3591,8 @@ def download_jpeg_ortho(
             "(even at lower ZL), it was filled with white there.",
         )
         incomplete_imgs.setdefault(tile_coords, []).append(file_name)
+        white_jpg_paths.setdefault(tile_coords, set()).add(
+            os.path.join(file_dir, file_name))
         if report.only_no_data():
             no_data_imgs.setdefault(tile_coords, []).append(file_name)
     if report.down_sample >= COARSE_NOTE_FROM:
@@ -3693,11 +3792,17 @@ def build_jpeg_ortho(
                         + provider_code
                         + ")",
                     )
+                    coords = FNAMES.short_latlon(tile.lat, tile.lon)
                     if not download_jpeg_ortho(
                         true_file_dir, true_file_name, *true_texture_attributes,
-                        tile_coords=FNAMES.short_latlon(tile.lat, tile.lon),
+                        tile_coords=coords,
                     ):
                         return 0
+                    if true_file_name in incomplete_imgs.get(coords, ()):
+                        # the combined texture's DDS goes with it (#249)
+                        white_dds_names.setdefault(coords, set()).add(
+                            FNAMES.dds_file_name_from_attributes(
+                                *texture_attributes))
                 else:
                     UI.vprint(
                         2,

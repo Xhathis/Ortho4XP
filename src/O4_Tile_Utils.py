@@ -327,6 +327,8 @@ def build_tile(tile, white_retry_follows=False):
     # run (whose files were deleted then) must not fail this one.
     tile_coords = FNAMES.short_latlon(tile.lat, tile.lon)
     IMG.incomplete_imgs.pop(tile_coords, None)
+    IMG.white_jpg_paths.pop(tile_coords, None)
+    IMG.white_dds_names.pop(tile_coords, None)
     IMG.no_data_imgs.pop(tile_coords, None)
     IMG.coarse_imgs.pop(tile_coords, None)
     IMG.fallback_imgs.pop(tile_coords, None)
@@ -450,7 +452,12 @@ def build_tile(tile, white_retry_follows=False):
         # existing DDS is never rebuilt), so the hole would stay for good.
         # Removing them makes a rerun fetch them again. The list itself
         # stays: the callers retry once when they see it.
-        _delete_white_files(tile, white_imgs)
+        _delete_white_files(tile, white_imgs,
+                            IMG.white_jpg_paths.get(tile_coords, ()),
+                            IMG.white_dds_names.get(tile_coords, ()))
+    if failed_downloads or white_imgs:
+        _delete_neighbour_dds(tile, failed_downloads, white_imgs,
+                              IMG.white_dds_names.get(tile_coords, ()))
     if problems == [white_problem] and white_retry_follows and not no_data:
         UI.lvprint(
             1, "Tile", tile_coords, "has", len(white_imgs),
@@ -2073,8 +2080,52 @@ def remove_unwanted_textures(tile):
             UI.lvprint(1, "Removing obsolete texture", f)
             remove_if_exists(os.path.join(tile.build_dir, "textures", f))
 
-def _delete_white_files(tile, file_names):
-    """Delete the orthophoto JPEGs with white squares and their DDS."""
+def _delete_neighbour_dds(tile, failed, white_jpgs=(), white_dds=()):
+    """Delete the DDS of the 8 textures around each texture that failed
+    (attributes) or came back white (JPG or DDS names). Their conversion
+    took those neighbours' JPGs (colour_field, seams) while they were
+    missing or white, and an existing DDS is never made again: the retry
+    fetched the missing texture and left the step around it (review
+    2026-12-23 step 3, S2). Their JPGs are cached: only the conversion
+    is done again (#253)."""
+    centres = set(tuple(a) for a in failed)
+    for name in list(white_jpgs) + list(white_dds):
+        attrs = IMG.attrs_from_name(os.path.splitext(name)[0])
+        if attrs is not None:
+            centres.add(attrs)
+    gone = 0
+    for (x, y, zl, code) in centres:
+        for dx in (-16, 0, 16):
+            for dy in (-16, 0, 16):
+                if dx == dy == 0:
+                    continue
+                path = os.path.join(
+                    tile.build_dir, "textures",
+                    FNAMES.dds_file_name_from_attributes(x + dx, y + dy, zl,
+                                                         code))
+                if os.path.isfile(path):
+                    remove_if_exists(path)
+                    gone += not os.path.exists(path)
+    if gone:
+        UI.lvprint(1, f"Deleted the DDS of {gone} texture(s) around those"
+                   " missing or white, converted again by the retry.")
+    return gone
+
+
+def _delete_white_files(tile, file_names, jpg_paths=(), dds_names=()):
+    """Delete the orthophoto JPEGs with white squares and their DDS; also
+    jpg_paths (where download_jpeg_ortho wrote them: a provider filing by
+    code keeps them outside the tile's folder) and dds_names (a combined
+    provider's DDS, named by its code, not its layer's; #249)."""
+    for path in jpg_paths:
+        remove_if_exists(path)
+        if not os.path.exists(path):
+            UI.lvprint(1, f"Deleted: {os.path.basename(path)} in {path}")
+    for name in dds_names:
+        path = os.path.join(tile.build_dir, "textures", name)
+        remove_if_exists(path)
+        if not os.path.exists(path):
+            UI.lvprint(1, f"Deleted: {name} in {path}")
     # download_jpeg_ortho files them under the tile's own imagery folder
     # (that folder's name is how incomplete_imgs is keyed), so only that
     # folder is searched, not the whole imagery cache.
