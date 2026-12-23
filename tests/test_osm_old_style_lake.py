@@ -90,3 +90,36 @@ def test_filter_sees_both_kinds(tmp_path, monkeypatch):
     (water, sea_equiv) = OSM.OSM_to_MultiPolygon(layer, 64, -52, big)
     assert len(water.geoms) == 1 and len(sea_equiv.geoms) == 1
     assert len(sea_equiv.geoms[0].interiors) == 1
+
+
+# A bow-tie pond (invalid ring) and an unclosed pond way: both dropped.
+BAD = """<node id="-50" lat="64.70" lon="-51.70" version="1"/>
+  <node id="-51" lat="64.71" lon="-51.69" version="1"/>
+  <node id="-52" lat="64.703" lon="-51.69" version="1"/>
+  <node id="-53" lat="64.71" lon="-51.70" version="1"/>
+  <way id="-60" version="1">
+    <nd ref="-50"/>
+    <nd ref="-51"/>
+    <nd ref="-52"/>
+    <nd ref="-53"/>
+    <nd ref="-50"/>
+    <tag k="natural" v="water"/>
+  </way>
+  <way id="-61" version="1">
+    <nd ref="-30"/>
+    <nd ref="-31"/>
+    <nd ref="-32"/>
+    <tag k="natural" v="water"/>
+  </way>"""
+
+
+def test_dropped_polygons_get_one_note(tmp_path, monkeypatch):
+    # #260: one NOTE with the counts; nothing when all is well
+    said = []
+    monkeypatch.setattr(UI, "lvprint", lambda *a, **k: said.append(a))
+    monkeypatch.setattr(UI, "logprint", lambda *a, **k: None)
+    OSM.OSM_to_MultiPolygon(layer_of(tmp_path, LAKE % POND), 64, -52)
+    assert not [a for a in said if "left out" in " ".join(map(str, a))]
+    OSM.OSM_to_MultiPolygon(layer_of(tmp_path, LAKE % (POND + BAD)), 64, -52)
+    notes = [" ".join(map(str, a)) for a in said if "left out" in " ".join(map(str, a))]
+    assert len(notes) == 1 and "2 way(s)" in notes[0]

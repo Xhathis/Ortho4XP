@@ -13,6 +13,7 @@ from shapely import geometry, ops
 from shapely.errors import ShapelyError
 import O4_UI_Utils as UI
 import O4_File_Names as FNAMES
+import O4_Geo_Utils as GEO
 import O4_OSM_Extract as EXTRACT
 from O4_Version import user_agent
 
@@ -220,6 +221,8 @@ class OSM_layer:
         # osm ids are only unique per object type we need one for each:
         self.dicosmfirst = {"n": set(), "w": set(), "r": set()}
         self.dicosmtags = {"n": {}, "w": {}, "r": {}}
+        # relations whose member ways do not close, dropped whole (#260)
+        self.ill_formed = 0
         self.dicosm = [
             self.dicosmn,
             self.dicosmw,
@@ -379,6 +382,7 @@ class OSM_layer:
                         bad_rel = True
                         break
                 if bad_rel == True:
+                    self.ill_formed += 1
                     UI.lvprint(
                         2,
                         "Relation id=",
@@ -1441,6 +1445,18 @@ def OSM_to_MultiPolygon(osm_layer, lat, lon, filter=None):
     # turned every island of such a lake into water (#145).
     rel_results = []
     covered_ways = set()
+    # #260: what is dropped as ill formed or invalid, counted for one NOTE
+    # per layer (review 2026-12-23 step 1, V5: a lake left out was a log
+    # line at most, an invalid ring of a relation not even that)
+    lost = {"rings": 0, "ways": 0, "area": 0.0}
+
+    def drop(kind, geom=None):
+        lost[kind] += 1
+        if geom is not None:
+            try:
+                lost["area"] += abs(geometry.Polygon(geom.exterior).buffer(0).area)
+            except Exception:
+                pass
     for relid in osm_layer.dicosmfirst["r"]:
         if done % step == 0:
             UI.progress_bar(1, int(100 * done / todo))
@@ -1448,9 +1464,15 @@ def OSM_to_MultiPolygon(osm_layer, lat, lon, filter=None):
         try:
             multiout = [ring(nodelist)
                         for nodelist in osm_layer.dicosmr[relid]["outer"]]
+            for geom in multiout:
+                if not geom.is_valid:
+                    drop("rings", geom)
             multiout = ops.unary_union([geom for geom in multiout if geom.is_valid])
             multiin = [ring(nodelist)
                        for nodelist in osm_layer.dicosmr[relid]["inner"]]
+            for geom in multiin:
+                if not geom.is_valid:
+                    drop("rings")  # an island turned water: no area lost
             multiin = ops.unary_union([geom for geom in multiin if geom.is_valid])
         except Exception as e:
             UI.logprint(e)
@@ -1467,6 +1489,7 @@ def OSM_to_MultiPolygon(osm_layer, lat, lon, filter=None):
             if not pol.area:
                 continue
             if not pol.is_valid:
+                drop("rings", pol)
                 UI.logprint(
                     "Relation",
                     relid,
@@ -1485,6 +1508,7 @@ def OSM_to_MultiPolygon(osm_layer, lat, lon, filter=None):
         if wayid in covered_ways:
             continue
         if osm_layer.dicosmw[wayid][0] != osm_layer.dicosmw[wayid][-1]:
+            drop("ways")
             UI.logprint(
                 "Non closed way starting at",
                 osm_layer.dicosmn[osm_layer.dicosmw[wayid][0]],
@@ -1496,6 +1520,7 @@ def OSM_to_MultiPolygon(osm_layer, lat, lon, filter=None):
             if not pol.area:
                 continue
             if not pol.is_valid:
+                drop("ways", pol)
                 UI.logprint(
                     "Invalid OSM way starting at",
                     osm_layer.dicosmn[osm_layer.dicosmw[wayid][0]],
@@ -1511,6 +1536,14 @@ def OSM_to_MultiPolygon(osm_layer, lat, lon, filter=None):
             multilist.append(pol)
     for (excluded, pols) in rel_results:
         (excludelist if excluded else multilist).extend(pols)
+    if lost["rings"] or lost["ways"] or osm_layer.ill_formed:
+        km2 = lost["area"] * GEO.lat_to_m * GEO.lon_to_m(lat + 0.5) / 1e6
+        UI.lvprint(1, "   NOTE: OSM polygons left out of tile",
+                   FNAMES.short_latlon(lat, lon), "as ill formed or invalid:",
+                   osm_layer.ill_formed, "relation(s),", lost["rings"],
+                   "ring(s) of relations,", lost["ways"], "way(s);",
+                   f"{km2:.3f} km2 of outer rings at least.")
+        osm_layer.ill_formed = 0  # reported once
     if filter:
         ret_val = (
             geometry.MultiPolygon(multilist),
