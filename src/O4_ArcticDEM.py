@@ -196,6 +196,12 @@ def ensure(lat, lon, hgt_file, info_only=False):
                         exist_ok=True)
             with open(no_coverage_file(lat, lon), "w") as f:
                 f.write("ArcticDEM has no data for this tile\n")
+            # #270: the marker is for good (only its deletion asks
+            # again); logged, so a chunk's check sees a new one, which a
+            # service answering nothing for a while could have written
+            # (review 2026-12-23, main 5)
+            UI.lvprint(0, "   NOTE: no-coverage marker written:",
+                       no_coverage_file(lat, lon), "-", "ArcticDEM has no data for this tile.")
         except OSError:
             pass
     return state
