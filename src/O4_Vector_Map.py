@@ -561,11 +561,31 @@ class RoadBankingFilter:
         )
 
 
+def road_area_alt(dem, way, lane_width):
+    """Altitudes of a levelled road area's outline (tile coordinates): the
+    ground a lane width inside it, except on the tile's edge. There
+    "inside" points into each tile, and the two tiles gave one border node
+    the ground 3.5-5 m west and east of the line (a step of the road's
+    gradient times 7-10 m, review 2026-12-23 step 1, V2); it takes the
+    ground on the line itself, which the two tiles share (#239, #261)."""
+    way = numpy.asarray(way, dtype=numpy.float64)
+    alt = numpy.array(dem.alt_vec(VECT.shift_way(way, lane_width)),
+                      dtype=numpy.float64)
+    edge = ((numpy.abs(way[:, 0]) < 1e-9) | (numpy.abs(way[:, 0] - 1) < 1e-9)
+            | (numpy.abs(way[:, 1]) < 1e-9)
+            | (numpy.abs(way[:, 1] - 1) < 1e-9))
+    if edge.any():
+        alt.reshape(len(way), -1)[edge] = numpy.asarray(
+            dem.alt_vec(way[edge]), dtype=numpy.float64).reshape(
+                int(edge.sum()), -1)
+    return alt
+
+
 def include_roads(vector_map, tile, apt_array, apt_area):
     road_is_too_much_banked = RoadBankingFilter(tile, apt_array)
 
     def alt_vec_shift(way):
-        return tile.dem.alt_vec(VECT.shift_way(way, tile.lane_width))
+        return road_area_alt(tile.dem, way, tile.lane_width)
 
     if not tile.road_level:
         return
