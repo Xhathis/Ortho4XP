@@ -1785,6 +1785,36 @@ def batch_worker(tile, flags):
     return 1  # "tile setup": the parent reports the exit code
 
 
+WORKER_STALL_HOURS = 3.0
+
+
+def worker_stall_hours():
+    """Hours without a new line in a worker's log after which the batch
+    stops it (O4_WORKER_STALL_HOURS, default 3; 0: never). A tile's
+    slowest stretch (the mesh of 12 M triangles, a Kartverket or EMODnet
+    retry series) prints well within that."""
+    try:
+        return float(os.environ.get("O4_WORKER_STALL_HOURS",
+                                    WORKER_STALL_HOURS))
+    except ValueError:
+        return WORKER_STALL_HOURS
+
+
+def _worker_stalled(log_path, seen, now=None):
+    """True when log_path has not grown for worker_stall_hours(); seen is
+    [size, time of the last growth], updated here."""
+    limit = worker_stall_hours()
+    now = time.time() if now is None else now
+    try:
+        size = os.path.getsize(log_path)
+    except OSError:
+        size = seen[0]
+    if size != seen[0]:
+        seen[0], seen[1] = size, now
+        return False
+    return limit > 0 and now - seen[1] > limit * 3600
+
+
 def _kill_process_tree(proc):
     """Stop a batch worker and the tools it started (Triangle4XP, ...)."""
     if sys.platform == "win32":
@@ -2003,7 +2033,7 @@ def _run_batch_phases(
                         log_file.close()
                         raise
                     running[proc] = (p, lat, lon, coords, log_path, log_file,
-                                     time.time())
+                                     time.time(), [0, time.time()])
                     n_running = sum(1 for info in running.values()
                                     if info[0] == p)
                     UI.vprint(
@@ -2026,8 +2056,26 @@ def _run_batch_phases(
             for proc in list(running):
                 code = proc.poll()
                 if code is None:
+                    info = running[proc]
+                    if not _worker_stalled(info[4], info[7]):
+                        continue
+                    # #268: no line for WORKER_STALL_HOURS: a hung download
+                    # or tool held its slot for good, and the chunk with it
+                    # (review 2026-12-23, main 2)
+                    _kill_process_tree(proc)
+                    (p, lat, lon, coords, log_path, log_file) = info[:6]
+                    running.pop(proc)
+                    log_file.close()
+                    step = f"{phases[p][0]} (no output for "
+                    step += f"{worker_stall_hours():g} h, stopped)"
+                    UI.lvprint(0, "ERROR: Tile", coords, "failed in",
+                               step, "- skipped, see", log_path)
+                    failed_tiles.append((coords, step))
+                    if p == 0:
+                        end_phase1(lat, lon, False)
                     continue
-                (p, lat, lon, coords, log_path, log_file, start) = running.pop(proc)
+                (p, lat, lon, coords, log_path, log_file, start, _) = \
+                    running.pop(proc)
                 log_file.close()
                 last_phase = phases[p][2]
                 if p == 0 and needed.get((lat, lon)) and (
