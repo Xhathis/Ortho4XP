@@ -671,6 +671,30 @@ def test_failed_update_leaves_no_temp_file(gf, monkeypatch, tmp_path):
     assert any("could not update" in line for line in gf)
 
 
+def test_exit_1_without_pyosmiums_line_keeps_the_extract(gf, monkeypatch,
+                                                          tmp_path):
+    """A process killed from outside exits 1 on Windows, its output cut:
+    not renamed over the extract (review 2026-12-23 part 2, G2)."""
+    path = str(tmp_path / "x-latest.osm.pbf")
+    with open(path, "wb") as fh:
+        fh.write(b"pbf")
+    monkeypatch.setattr(FakeUpdate, "exit_code", 1)
+    monkeypatch.setattr(GEOFABRIK.subprocess, "Popen", FakeUpdate)
+    assert GEOFABRIK._update(path) is False
+    assert sorted(os.listdir(tmp_path)) == ["x-latest.osm.pbf"]
+    with open(path, "rb") as fh:
+        assert fh.read() == b"pbf"
+
+
+def test_update_complete():
+    line = "2026-12-23 10:00:00 INFO: Downloaded until 4321. Server has data"
+    assert GEOFABRIK.update_complete(0, "")
+    assert GEOFABRIK.update_complete(1, line)
+    assert not GEOFABRIK.update_complete(1, "")
+    assert not GEOFABRIK.update_complete(254, line)
+    assert not GEOFABRIK.update_complete(3, "No new updates found.")
+
+
 def test_ensure_file_removes_leftover_temp_files(gf, monkeypatch):
     url = B + "europe/x-latest.osm.pbf"
     path = GEOFABRIK.extract_path("x")
