@@ -569,7 +569,11 @@ def write_mesh_file(tile, vertices):
     with open(FNAMES.output_ele_file(tile), "r") as f_ele:
         nbr_vert = len(vertices) // 6
         nbr_tri = int(f_ele.readline().split()[0])
-        f = open(FNAMES.mesh_file(tile.build_dir, tile.lat, tile.lon), "w")
+        # #256: written to a temporary file and renamed, so that a worker
+        # killed mid-write leaves no cut mesh for the neighbours' masks
+        mesh_path = FNAMES.mesh_file(tile.build_dir, tile.lat, tile.lon)
+        tmp_path = FNAMES.temp_path_for(mesh_path)
+        f = open(tmp_path, "w")
         f.write("MeshVersionFormatted 2\n")
         f.write("Dimension 3\n\n")
         f.write("Vertices\n")
@@ -599,6 +603,7 @@ def write_mesh_file(tile, vertices):
         for i in range(0, nbr_tri):
             f.write(" ".join(f_ele.readline().split()[1:]) + "\n")
     f.close()
+    os.replace(tmp_path, mesh_path)
     return
 
 

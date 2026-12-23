@@ -1828,5 +1828,11 @@ def read_lake_levels(path):
         with open(path, encoding="utf-8") as f:
             return [(float(level), shapely.from_wkb(wkb))
                     for (level, wkb) in json.load(f)]
-    except (OSError, ValueError, TypeError, shapely.errors.ShapelyError):
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, TypeError, shapely.errors.ShapelyError) as e:
+        # #256: the lakes of this tile would stay unlevelled, silently
+        UI.lvprint(0, "WARNING: the lake levels file", path, "could not be",
+                   "read (" + str(e) + "): the lakes are not levelled. Run",
+                   "step 1 again.")
         return []

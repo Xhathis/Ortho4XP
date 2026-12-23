@@ -47,3 +47,16 @@ def test_two_land_twins_keep_the_first():
         numpy.zeros(2, numpy.uint8))
     assert twins == 1 and n == 2
     assert t.tolist() == [0, 2, 3, 0, 3, 2]
+
+
+def test_an_unused_node_never_stands_for_the_point():
+    # #255: node 0 (unused copy Triangle4XP keeps, 524 m, even a water
+    # bit) and node 1 (used, 904 m) at one point: the triangles keep 1
+    ic = _icoords([(5, 5), (5, 5), (9, 9), (1, 7)])
+    pools = {i: 3 for i in range(4)}
+    types = numpy.array([1 | 4, 1, 1, 1], numpy.uint8)
+    tris = numpy.array([1, 2, 3])
+    (t, _, n, twins) = DSF.merge_pool_twins(
+        ic, pools, types, tris, numpy.zeros(1, numpy.uint8))
+    assert twins == 1 and n == 1
+    assert t.tolist() == [1, 2, 3]
