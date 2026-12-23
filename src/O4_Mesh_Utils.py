@@ -970,6 +970,18 @@ def build_mesh(tile):
     UI.vprint(1, "-> Start of the mesh algorithm Triangle4XP.")
     UI.vprint(2, "   Mesh command:", " ".join(mesh_cmd))
     (returncode, steiner_left) = _run_triangle4xp(mesh_cmd)
+    if returncode and not UI.red_flag:
+        # #258: a crash for want of memory (three workers meshing at once)
+        # or a killed process is not the angle's fault; the same command
+        # once more before min_angle is lowered (review 2026-12-23 step 2,
+        # M3). Triangle4XP is deterministic: an angle failure fails again.
+        UI.lvprint(
+            0,
+            "NOTE: Triangle4XP failed for tile",
+            FNAMES.short_latlon(tile.lat, tile.lon), "(",
+            _tool_failure(returncode), "): trying once more as it was.",
+        )
+        (returncode, steiner_left) = _run_triangle4xp(mesh_cmd)
     if returncode:
         min_angles = [8, 6, 4, 2, 0]
         for min_angle in min_angles:
