@@ -60,6 +60,25 @@ class NeighbourDEMError(DEMError):
     fails, to be built again when the data service answers (#245)."""
 
 
+def _need_hgt_for(lat, lon, hgt, model, name):
+    """The Viewfinder HGT fills a model's gaps when its tile file is made
+    (ArcticDEM, Best): made without it, the gaps stayed no data, 0 m pits
+    in the file kept for good (review 2026-12-23, finding 11). DEMError
+    when the file is to be made and the HGT could not be downloaded,
+    unless Viewfinder has no land there (#247)."""
+    if os.path.isfile(hgt) or viewfinder_no_land(lat, lon):
+        return
+    f = model.tile_file(lat, lon)
+    rules = getattr(model, "file_rules", None)
+    if os.path.isfile(f) and (
+            rules is None or rules(f) >= getattr(model, "BEST_RULES", 0)):
+        return  # made already: the HGT is not needed
+    raise DEMError(
+        f"the Viewfinder elevation that fills {name}'s gaps could not be"
+        " downloaded for this tile"
+    )
+
+
 ################################################################################
 class DEM:
     def __init__(
@@ -254,7 +273,8 @@ class DEM:
         view = available_sources[1]
         hgt = FNAMES.elevation_data("View", self.lat, self.lon)
         if not info_only and not os.path.isfile(hgt):
-            ensure_elevation("View", self.lat, self.lon)
+            if not ensure_elevation("View", self.lat, self.lon):
+                _need_hgt_for(self.lat, self.lon, hgt, ARCTIC, "ArcticDEM")
         state = ARCTIC.ensure(self.lat, self.lon, hgt, info_only)
         if state == ARCTIC.OK:
             return ARCTIC.tile_file(self.lat, self.lon)
@@ -274,7 +294,8 @@ class DEM:
         view = available_sources[1]
         hgt = FNAMES.elevation_data("View", self.lat, self.lon)
         if not info_only and not os.path.isfile(hgt):
-            ensure_elevation("View", self.lat, self.lon)
+            if not ensure_elevation("View", self.lat, self.lon):
+                _need_hgt_for(self.lat, self.lon, hgt, BEST, "the Best terrain")
         state = BEST.ensure(self.lat, self.lon, hgt, info_only)
         if state == BEST.OK:
             return BEST.tile_file(self.lat, self.lon)
