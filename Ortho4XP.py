@@ -3,6 +3,15 @@ import sys
 import os
 import traceback
 import json
+import faulthandler
+
+# A crash inside a native library (numpy, GEOS, GDAL: exit code 0xC0000005)
+# ended a process without a word: the Python stack of every thread goes to
+# stderr, a batch worker's log (#271). Not without a stderr (pythonw).
+try:
+    faulthandler.enable(all_threads=True)
+except Exception:
+    pass
 
 Ortho4XP_dir = '..' if getattr(sys, 'frozen', False) else '.'
 
