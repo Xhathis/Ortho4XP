@@ -1,6 +1,11 @@
 # tools\run_chunks.ps1 -Lists <list1>,<list2>,... [-Provider GO2] [-Zl 16] [-Python <exe>]
 #                      [-RefetchBefore YYYY-MM-DD[THH:MM]]
+#                      [-RebuildSince YYYY-MM-DDTHH:MM] [-MinFreeGB 300]
 #
+# -RebuildSince: the rebuild's start, passed to Ortho4XP as O4_REBUILD_SINCE:
+# a tile whose DSF is older is still to be built, and the meshes next to it
+# are kept for its masks. Before each chunk the drive of the Tiles folder
+# must have -MinFreeGB free, else nothing more is started.
 # A large rebuild in chunks, one tile list after another. Per chunk:
 #   0. with -RefetchBefore: tools\refetch_textures.py <list> --before D
 #      --apply: every texture made before D goes (DDS and cached JPG), so
@@ -20,8 +25,11 @@ param(
     [string]$Provider = 'GO2',
     [int]$Zl = 16,
     [string]$Python = '',
-    [string]$RefetchBefore = ''
+    [string]$RefetchBefore = '',
+    [string]$RebuildSince = '',
+    [int]$MinFreeGB = 300
 )
+if ($RebuildSince) { $env:O4_REBUILD_SINCE = $RebuildSince }
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $Python) {
     $Python = Join-Path $root 'venv\Scripts\python.exe'
@@ -49,6 +57,9 @@ foreach ($list in $Lists) {
     $base = $list -replace '\.txt$', ''
     $b = Busy
     if ($b) { Say "another run is active (PIDs $($b.ProcessId -join ',')): $list NOT started"; exit 1 }
+    $drive = Get-PSDrive ((Split-Path $tiles -Qualifier).TrimEnd(":"))
+    $free = [math]::Floor($drive.Free / 1GB)
+    if ($free -lt $MinFreeGB) { Say "only $free GB free on $($drive.Name): (minimum $MinFreeGB): $list NOT started"; exit 1 }
     Say "chunk $list : start"
     if ($RefetchBefore) {
         $rc = Run @('-u', "`"$PSScriptRoot\refetch_textures.py`"", "`"$list`"", '--before', $RefetchBefore, '--apply') "$base.refetch.log"
