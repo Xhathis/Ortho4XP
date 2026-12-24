@@ -4,6 +4,7 @@ import os
 import types
 
 import numpy
+import pytest
 from shapely import geometry
 
 import O4_DEM_Utils as DEM
@@ -197,3 +198,61 @@ def test_dems_over_skips_a_corner_the_lake_does_not_touch():
                              (0.9, 1.5), (0.5, 1.5)])
     assert len(alt.dems_over(lake)) == 3
     assert sorted(loaded) == [(0, 0), (0, 1), (1, 0)]
+
+
+def blended_and_raw_levels(monkeypatch, lake, raw):
+    """lake_levels from the west and the east tile when each tile's own
+    elevation is bent at the shared border (#239) and the files are raw."""
+    def bend(x, y):
+        return raw(x) + 30 * numpy.clip(1 - numpy.abs(x - 1) / 0.01, 0, 1)
+
+    def read(lat, lon, source="", fill_nodata=True, margin=True, **_):
+        assert margin is False  # the same read in both tiles
+        return FakeDem(lambda x, y: raw(x), dx=lon - 14.0)
+
+    monkeypatch.setattr(DEM, "DEM", read)
+    out = []
+    for lon in (14, 15):
+        own = FakeDem(bend, dx=lon - 14.0)
+        alt = DEM.AreaAltitudes(own, 66, lon, lambda lat, lon: ("", True),
+                                own_source=("", True))
+        (x0, x1) = (v - (lon - 14) for v in lake)
+        out.append(VECT.lake_levels([geometry.box(x0, 0.4, x1, 0.42)], own,
+                                    0, alt))
+    return out
+
+
+def test_blended_edges_do_not_split_a_border_lake(monkeypatch):
+    """#281: mostly in one tile, the lake was flat for the tile that read
+    that part raw and rough for the tile that had it blended."""
+    (west, east) = blended_and_raw_levels(
+        monkeypatch, (0.992, 1.002), lambda x: numpy.full(len(x), 450.0))
+    assert [round(level, 6) for (level, _) in west] == [450.0]
+    assert [round(level, 6) for (level, _) in east] == [450.0]
+
+
+def test_a_lake_in_the_blend_zone_keeps_its_flat_level(monkeypatch):
+    (west, east) = blended_and_raw_levels(
+        monkeypatch, (0.992, 0.998), lambda x: numpy.full(len(x), 450.0))
+    assert [round(level, 6) for (level, _) in west] == [450.0]
+
+
+def test_a_lake_well_inside_takes_the_tiles_own_elevation(monkeypatch):
+    """Airport ramps and smoothing are in it, and no file is read again."""
+    monkeypatch.setattr(DEM, "DEM", None)
+    own = FakeDem(lambda x, y: numpy.full(len(x), 12.0))
+    alt = DEM.AreaAltitudes(own, 66, 14, lambda lat, lon: None,
+                            own_source=("", True))
+    lakes = VECT.lake_levels([geometry.box(0.5, 0.4, 0.52, 0.42)], own, 0, alt)
+    assert [level for (level, _) in lakes] == [12.0]
+
+
+def test_own_elevation_that_cannot_be_read_again_fails(monkeypatch):
+    def broken(*_, **__):
+        raise OSError("gone")
+
+    monkeypatch.setattr(DEM, "DEM", broken)
+    alt = DEM.AreaAltitudes(None, 66, 14, lambda lat, lon: None,
+                            own_source=("", True))
+    with pytest.raises(DEM.DEMError):
+        alt(numpy.array([[0.5, 0.5]]))
