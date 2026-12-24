@@ -723,6 +723,23 @@ def sea_ortho_dico(tile, dico_customzl):
     return zone_list_to_ortho_dico(tile, airport_cover=False)
 
 
+FLAT_NORMAL = (32768, 32768)
+
+
+def sea_point(icoords, ratio_fetch, ratio_bathy, s, t):
+    """The plane values (in pieces) of an XP12 sea point: icoords is the
+    node's (x, y, z, normal x, normal y). Its normal is flat, as for all
+    other water here and in X-Plane's own scenery: a shore node's own is
+    the mean of the bank's and the sea's triangles, so the water along the
+    shore was shaded as if it leaned by up to 22 degrees (#282)."""
+    return (
+        icoords[:3],
+        FLAT_NORMAL,
+        (int(65535 * ratio_fetch), int(65535 * ratio_bathy),
+         int(round(s * 65535)), int(round(t * 65535))),
+    )
+
+
 def merge_pool_twins(node_icoords, node_pool, node_types, tri_idx,
                      tri_types):
     """(tri_idx, tri_types, nbr_tris, twins): the triangles with each node
@@ -1147,9 +1164,8 @@ def build_dsf(tile, download_queue):
                         ratio_fetch = fetch_ratio(n)
                         (idx_dsfpool, pos_in_pool) = pools.add(
                             idx_pool + pool_nbr,
-                            node_icoords[5 * n : 5 * n + 5],
-                            (int(65535 * ratio_fetch), int(65535 * ratio_bathy),
-                             int(round(s * 65535)), int(round(t * 65535))),
+                            *sea_point(node_icoords[5 * n : 5 * n + 5],
+                                       ratio_fetch, ratio_bathy, s, t),
                         )
                     len_textured_nodes += 1
                     textured_nodes[node_hash] = (idx_dsfpool, pos_in_pool)
