@@ -1076,6 +1076,8 @@ def include_water(vector_map, tile):
         lambda lat, lon: neighbour_dem_setting(tile, lat, lon),
         required=lambda lat, lon: built_neighbour_dem_setting(
             tile, lat, lon) is not None,
+        # both tiles of a border must see the same samples (#281)
+        own_source=(tile.custom_dem, tile.fill_nodata or "to zero"),
     )
     try:
         lakes = VECT.lake_levels(

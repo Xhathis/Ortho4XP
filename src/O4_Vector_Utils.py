@@ -1733,6 +1733,10 @@ LAKE_TILE_MARGIN = 0.001
 # other): each part flat on its own and within this (m) of the others is
 # one flat lake, at the median of all (#233).
 LAKE_TILE_STEP = 2.0
+# Lakes reaching within this (degrees) of the tile's border are judged on
+# the elevation files as they are, not on the tile's own elevation, whose
+# edges are blended with the neighbours' over DEM.EDGE_TAPER_DEG (#281).
+LAKE_EDGE_ZONE = 0.011
 
 
 def flat_level(z):
@@ -1777,11 +1781,14 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
     With alt_at (DEM.AreaAltitudes) the polygons may reach beyond the tile:
     a part is sampled whole, on the neighbours' elevation too, so that the
     tiles it crosses give it the same level (#233); the regions returned
-    are cut to the tile. Without it, alt_at is dem.alt_vec and the
-    polygons are expected inside the tile.
+    are cut to the tile. Only parts near the border are read with it
+    (LAKE_EDGE_ZONE); the others only this tile sees, and take its own
+    elevation. Without it, alt_at is dem.alt_vec and the polygons are
+    expected inside the tile.
     """
     own_step = dem_step(dem)
-    alt = alt_at if alt_at is not None else dem.alt_vec
+    interior = geometry.box(LAKE_EDGE_ZONE, LAKE_EDGE_ZONE,
+                            1 - LAKE_EDGE_ZONE, 1 - LAKE_EDGE_ZONE)
     tile_box = geometry.box(-LAKE_TILE_MARGIN, -LAKE_TILE_MARGIN,
                             1 + LAKE_TILE_MARGIN, 1 + LAKE_TILE_MARGIN)
     lakes = []
@@ -1790,7 +1797,7 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
             if polygon.area <= area_limit:
                 continue
             step = own_step
-            if alt_at is not None:
+            if alt_at is not None and not interior.contains(polygon):
                 # #264: the coarsest grid of the tiles the lake reaches, so
                 # that each of them samples it at the same points (the grid
                 # starts at the polygon's bounds, the same in every tile)
@@ -1811,6 +1818,8 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
                 region = part.buffer(1.5 * margin).intersection(polygon)
                 if not region.intersects(tile_box):
                     continue
+                at_edge = alt_at is not None and not interior.contains(region)
+                alt = alt_at if at_edge else dem.alt_vec
                 points = grid_points_inside(part, step)
                 if len(points) < LAKE_MIN_SAMPLES:
                     continue
@@ -1820,7 +1829,7 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
                 if len(z) < LAKE_MIN_SAMPLES:
                     continue
                 (flat, level) = flat_level(z)
-                if not flat and alt_at is not None:
+                if not flat and at_edge:
                     (flat, level) = flat_across_tiles(
                         z, alt_at.tile_of(points))
                 if not flat or abs(level) < LAKE_MIN_LEVEL:

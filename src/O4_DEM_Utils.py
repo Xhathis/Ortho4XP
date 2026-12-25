@@ -523,18 +523,38 @@ class AreaAltitudes:
     elevation is loaded at first need with source_of(lat, lon) ->
     (custom_dem, fill_nodata); NaN where it cannot be read or beyond the
     3x3 tiles.
+
+    own_source, the tile's own (custom_dem, fill_nodata): its elevation is
+    then read again from its file, as the neighbours read it, and tile_dem
+    is not used. tile_dem's edges are blended with the neighbours' (#239)
+    and it holds the airport ramps, while a neighbour's file is read as it
+    is: each tile judged a border lake on its own blended half and the
+    other's raw one, and a lake flat in one tile was not in the other (#281:
+    36 m apart at -48-075/-48-074).
     """
 
-    def __init__(self, tile_dem, lat, lon, source_of, required=None):
+    def __init__(self, tile_dem, lat, lon, source_of, required=None,
+                 own_source=None):
         self.lat = lat
         self.lon = lon
         self.source_of = source_of
         # required(lat, lon): the neighbour is built (has a tile config);
         # its elevation must then be read (#245)
         self.required = required
-        self.dems = {(0, 0): tile_dem}
+        self.own_source = own_source
+        self.dems = {} if own_source is not None else {(0, 0): tile_dem}
 
     def dem(self, i, j):
+        if (i, j) == (0, 0) and (0, 0) not in self.dems:
+            (source, fill_nodata) = self.own_source
+            UI.vprint(1, "      The tile's own elevation, as its neighbours",
+                      "read it, for the lakes at the border:")
+            try:
+                self.dems[(0, 0)] = DEM(self.lat, self.lon, source,
+                                        fill_nodata, margin=False)
+            except (OSError, ValueError, RuntimeError) as e:
+                raise DEMError("the tile's own elevation could not be read "
+                               f"again ({e})") from e
         if (i, j) not in self.dems:
             (lat, lon) = (self.lat + j, self.lon + i)
             dem = None
