@@ -289,6 +289,12 @@ def lake_file(tile):
     )
 
 
+def border_water_file(build_dir, lat, lon):
+    """Step 1's inland water beyond the tile's border, for step 3 (#284)."""
+    return os.path.join(
+        build_dir, "Data" + short_latlon(lat, lon) + ".border_water")
+
+
 def mesh_file(build_dir, lat, lon):
     return os.path.join(build_dir, "Data" + short_latlon(lat, lon) + ".mesh")
 

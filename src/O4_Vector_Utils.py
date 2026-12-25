@@ -1842,6 +1842,62 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
     return lakes
 
 
+# How far (degrees) beyond the tile's border step 3's textures look at the
+# water: the texture around a border texture ends within two texture widths
+# (0.18 deg at ZL16, 0.35 at ZL15).
+BORDER_WATER_REACH = 0.36
+
+
+def water_beyond(polygons, area_limit=0):
+    """The parts beyond the tile's border (tile-relative polygons, within
+    BORDER_WATER_REACH) of water polygons that reach over it, holes kept.
+    OSM gives a tile the whole shape of each lake it touches, so the two
+    tiles of a border know the same lake (#284)."""
+    r = BORDER_WATER_REACH
+    around = geometry.box(-r, -r, 1 + r, 1 + r).difference(
+        geometry.box(0, 0, 1, 1))
+    out = []
+    for pol in polygons:
+        for polygon in ensure_MultiPolygon(pol).geoms:
+            (x0, y0, x1, y1) = polygon.bounds
+            if (x0 >= 0 and y0 >= 0 and x1 <= 1 and y1 <= 1
+                    or polygon.area <= area_limit):
+                continue
+            part = polygon.intersection(around)
+            out += [p for p in getattr(part, "geoms", [part])
+                    if p.geom_type == "Polygon" and not p.is_empty]
+    return out
+
+
+def write_border_water(path, polygons):
+    import json
+    import os
+    import shapely
+    import O4_File_Names as FNAMES
+    tmp = FNAMES.temp_path_for(path)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump([shapely.to_wkb(p, hex=True) for p in polygons], f)
+    os.replace(tmp, path)
+
+
+def read_border_water(path):
+    """The polygons written by write_border_water; None when there is no
+    such file (a step 1 of an older version) or it cannot be read: not
+    known, which is not the same as none."""
+    import json
+    import shapely
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [shapely.from_wkb(wkb) for wkb in json.load(f)]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, shapely.errors.ShapelyError) as e:
+        UI.lvprint(0, "WARNING: the file of the water beyond the tile's",
+                   "border", path, "could not be read (" + str(e) + "): lakes",
+                   "may change colour at the border. Run step 1 again.")
+        return None
+
+
 def write_lake_levels(path, lakes):
     import json
     import os

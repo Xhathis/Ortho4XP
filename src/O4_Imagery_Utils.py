@@ -4330,8 +4330,9 @@ def _lake_fade(tile, big_image, til_x_left, til_y_top, zoomlevel):
                             1280, span=20)
     if water is None or not water[128:1152, 128:1152].any():
         return big_image
-    water = CF.beyond_tile(water, tile.lat, tile.lon, til_x_left - 2,
-                           til_y_top - 2, zoomlevel, 20)
+    beyond = CF.border_water.get(FNAMES.short_latlon(tile.lat, tile.lon))
+    water = CF.water_around(tris, beyond, tile.lat, tile.lon, til_x_left - 2,
+                            til_y_top - 2, zoomlevel, 1280, 20)
     # the water colour from the 3x3 reference pieces around the texture,
     # so that it is the same on both sides of a texture border
     ref3 = colour_reference3(tile, til_x_left, til_y_top, zoomlevel,
@@ -4339,13 +4340,13 @@ def _lake_fade(tile, big_image, til_x_left, til_y_top, zoomlevel):
     (lat, _) = GEO.gtile_to_wgs84(til_x_left + 8, til_y_top + 8, zoomlevel)
     m_px = GEO.webmercator_pixel_size(lat, zoomlevel)
     # 768 px for 48 ZL tiles: 16 texture pixels each
-    water3 = CF.beyond_tile(CF.water_raster(tris, til_x_left - 16,
-                            til_y_top - 16, zoomlevel, 768, span=48),
-                            tile.lat, tile.lon, til_x_left - 16,
-                            til_y_top - 16, zoomlevel, 48,
-                            reach=CF.BEYOND_M / (16 * m_px))
-    inside = CF.tile_box(ref3.size[0], tile.lat, tile.lon, til_x_left - 16,
-                         til_y_top - 16, zoomlevel, 48)
+    water3 = CF.water_around(tris, beyond, tile.lat, tile.lon,
+                             til_x_left - 16, til_y_top - 16, zoomlevel, 768,
+                             48, reach=CF.BEYOND_M / (16 * m_px))
+    # with the lakes' real shapes both tiles work out the same colour
+    inside = None if beyond is not None else CF.tile_box(
+        ref3.size[0], tile.lat, tile.lon, til_x_left - 16, til_y_top - 16,
+        zoomlevel, 48)
     (colour, known) = CF.water_colour(ref3, water3, m_px, inside)
     alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
     out = CF.lake_fade(big_image.convert("RGB"), colour, water, m_px,
