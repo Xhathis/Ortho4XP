@@ -32,6 +32,8 @@ Each check stands for a bug class seen before:
             than WATER_RISE_M from their lowest corner to their highest:
             steep_water_km2 (lakes are levelled flat; #229: a lake's seed on
             its own shore made almost all land of +64-052 inland water)
+  tilt      points of physical water whose normal is not vertical:
+            tilted_water (#282: fans and black bars on the sea at SAWH)
 A tile is FLAGGED when a check passes its limit (LIMITS); the numbers are
 printed either way so the limits can be tuned.
 """
@@ -55,6 +57,7 @@ LIMITS = {
     "nan": 0,
     "flat_land_km2": 1.0,    # a few rocks at 0 m in the DEM are right
     "steep_water_km2": 1.0,  # inland water climbing hills: a flooded seed
+    "tilted_water": 0,
 }
 # a lake triangle is flat after step 2; river triangles drop a few metres
 WATER_RISE_M = 30.0
@@ -267,7 +270,7 @@ def lint_dsf(path, tile_dir=None, mask_zl=None):
            "pool_max": int(max(len(p) for p in pts)) if pts else 0,
            "points": int(offs[-1])}
     res["nan"] = int((~numpy.isfinite(allp)).sum())
-    phys, tri_terr, tri_water = [], [], []
+    phys, tri_terr, tri_water, water_pts = [], [], [], []
     uv_bad = mask_bad = uv_range = 0
     worst_uv = (0.0, None)
     for ((ter, flag), tris) in patches.items():
@@ -279,6 +282,8 @@ def lint_dsf(path, tile_dir=None, mask_zl=None):
             tri_terr.append(numpy.full(len(g), name.startswith("terrain/")
                                        and not name.endswith("_sea.ter")))
             tri_water.append(numpy.full(len(g), name == "terrain_Water"))
+            if name == "terrain_Water" or name.endswith("_sea.ter"):
+                water_pts.append(numpy.unique(g))
         m = TEX.match(name)
         if m:
             v = numpy.unique(g.ravel())
@@ -306,6 +311,11 @@ def lint_dsf(path, tile_dir=None, mask_zl=None):
                     mask_bad += int((numpy.maximum(abs(u2 - u), abs(w2 - w)) * 4096 > UV_TEXELS).sum())
     res.update(uv_bad=uv_bad, mask_uv_bad=mask_bad, uv_range=uv_range,
                worst_uv=[round(worst_uv[0], 2), worst_uv[1]])
+    w = numpy.unique(numpy.concatenate(water_pts)) if water_pts else []
+    # planes 3-4: the normal's x and y, 0 (within 16 bits) when vertical
+    tilt = numpy.hypot(allp[w, 3], allp[w, 4]) if len(w) else numpy.zeros(0)
+    res["tilted_water"] = int((tilt > 1e-3).sum())
+    res["tilt_max"] = round(float(tilt.max()), 3) if tilt.size else 0.0
     T = numpy.concatenate(phys) if phys else numpy.empty((0, 3), numpy.int64)
     res["triangles"] = int(len(T))
     if len(T):
