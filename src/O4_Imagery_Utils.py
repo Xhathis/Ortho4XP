@@ -4259,26 +4259,33 @@ def _lake_seams(tile, big_image, til_x_left, til_y_top, zoomlevel):
     3)."""
     if not lake_seams:
         return big_image
-    tris = CF.inland_water.get(FNAMES.short_latlon(tile.lat, tile.lon))
-    size = SEAMS.WORK_PX
-    water = CF.water_raster(tris, til_x_left, til_y_top, zoomlevel, size)
-    if water is None:
+    coords = FNAMES.short_latlon(tile.lat, tile.lon)
+    tris = CF.inland_water.get(coords)
+    if tris is None:
         return big_image
-    # the lake goes on beyond the tile's border as at the border (the tile
-    # knows only its own water): no shore there, and the pieces that go on
-    # into the next tile are faded out at the border (SEAMS._border_fade)
-    water = CF.beyond_tile(water, tile.lat, tile.lon, til_x_left, til_y_top,
-                           zoomlevel, 16)
+    beyond = CF.border_water.get(coords)
     n = big_image.size[0]
-    inside = CF.tile_box(n, tile.lat, tile.lon, til_x_left, til_y_top,
-                         zoomlevel, 16)
     (lat, _) = GEO.gtile_to_wgs84(til_x_left + 8, til_y_top + 8, zoomlevel)
     m_px = GEO.webmercator_pixel_size(lat, zoomlevel) * 4096 / n
-    alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
-    out = SEAMS.level_seams(big_image.convert("RGB"), water, m_px, inside)
-    if out is big_image or alpha is None:
-        return out
-    out.putalpha(alpha)
+    # Where the lakes' shapes beyond the tile's border are not known the
+    # lake goes on there as at the border: no shore there, and the pieces
+    # that go on into the next tile are faded out at the border
+    # (SEAMS._border_fade). Known (#284), both tiles find the same pieces.
+    inside = None if beyond is not None else CF.tile_box(
+        n, tile.lat, tile.lon, til_x_left, til_y_top, zoomlevel, 16)
+    out = big_image
+    for group in CF.lake_groups(beyond):
+        water = CF.lake_mask(group, tris, beyond, tile.lat, tile.lon,
+                             til_x_left, til_y_top, zoomlevel, SEAMS.WORK_PX,
+                             16)
+        if water is None:
+            continue
+        rgb = out if out.mode == "RGB" else out.convert("RGB")
+        levelled = SEAMS.level_seams(rgb, water, m_px, inside)
+        if levelled is not rgb:
+            out = levelled
+    if out is not big_image and big_image.mode == "RGBA":
+        out.putalpha(big_image.getchannel("A"))
     return out
 
 
@@ -4323,36 +4330,42 @@ def _lake_fade(tile, big_image, til_x_left, til_y_top, zoomlevel):
     gave no triangles (a texture converted outside step 3)."""
     if not lake_fade:
         return big_image
-    tris = CF.inland_water.get(FNAMES.short_latlon(tile.lat, tile.lon))
-    # 1024 px for the texture and 128 (2 ZL tiles, > 3 sigma of the shore
-    # blur) of the ground around it on each side
-    water = CF.water_raster(tris, til_x_left - 2, til_y_top - 2, zoomlevel,
-                            1280, span=20)
-    if water is None or not water[128:1152, 128:1152].any():
+    coords = FNAMES.short_latlon(tile.lat, tile.lon)
+    tris = CF.inland_water.get(coords)
+    if tris is None:
         return big_image
-    beyond = CF.border_water.get(FNAMES.short_latlon(tile.lat, tile.lon))
-    water = CF.water_around(tris, beyond, tile.lat, tile.lon, til_x_left - 2,
-                            til_y_top - 2, zoomlevel, 1280, 20)
-    # the water colour from the 3x3 reference pieces around the texture,
-    # so that it is the same on both sides of a texture border
-    ref3 = colour_reference3(tile, til_x_left, til_y_top, zoomlevel,
-                             "lake_fade")
+    beyond = CF.border_water.get(coords)
     (lat, _) = GEO.gtile_to_wgs84(til_x_left + 8, til_y_top + 8, zoomlevel)
     m_px = GEO.webmercator_pixel_size(lat, zoomlevel)
-    # 768 px for 48 ZL tiles: 16 texture pixels each
-    water3 = CF.water_around(tris, beyond, tile.lat, tile.lon,
-                             til_x_left - 16, til_y_top - 16, zoomlevel, 768,
-                             48, reach=CF.BEYOND_M / (16 * m_px))
-    # with the lakes' real shapes both tiles work out the same colour
-    inside = None if beyond is not None else CF.tile_box(
-        ref3.size[0], tile.lat, tile.lon, til_x_left - 16, til_y_top - 16,
-        zoomlevel, 48)
-    (colour, known) = CF.water_colour(ref3, water3, m_px, inside)
-    alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
-    out = CF.lake_fade(big_image.convert("RGB"), colour, water, m_px,
-                       margin=128, known=known)
-    if alpha is not None:
-        out.putalpha(alpha)
+    ref3 = None
+    out = big_image
+    for group in CF.lake_groups(beyond):
+        # 1024 px for the texture and 128 (2 ZL tiles, > 3 sigma of the
+        # shore blur) of the ground around it on each side
+        water = CF.lake_mask(group, tris, beyond, tile.lat, tile.lon,
+                             til_x_left - 2, til_y_top - 2, zoomlevel, 1280,
+                             20)
+        if water is None or not water[128:1152, 128:1152].any():
+            continue
+        # the water colour from the 3x3 reference pieces around the texture,
+        # so that it is the same on both sides of a texture border
+        if ref3 is None:
+            ref3 = colour_reference3(tile, til_x_left, til_y_top, zoomlevel,
+                                     "lake_fade")
+        # 768 px for 48 ZL tiles: 16 texture pixels each
+        water3 = CF.lake_mask(group, tris, beyond, tile.lat, tile.lon,
+                              til_x_left - 16, til_y_top - 16, zoomlevel, 768,
+                              48, reach=CF.BEYOND_M / (16 * m_px))
+        if water3 is None:
+            continue
+        inside = None if group != "all" else CF.tile_box(
+            ref3.size[0], tile.lat, tile.lon, til_x_left - 16,
+            til_y_top - 16, zoomlevel, 48)
+        (colour, known) = CF.water_colour(ref3, water3, m_px, inside)
+        out = CF.lake_fade(out if out.mode == "RGB" else out.convert("RGB"),
+                           colour, water, m_px, margin=128, known=known)
+    if out is not big_image and big_image.mode == "RGBA":
+        out.putalpha(big_image.getchannel("A"))
     return out
 
 

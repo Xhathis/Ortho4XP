@@ -1073,9 +1073,9 @@ def include_water(vector_map, tile):
     try:
         VECT.write_border_water(
             FNAMES.border_water_file(tile.build_dir, tile.lat, tile.lon),
-            VECT.water_beyond(inland, min_water_area))
+            VECT.border_water(inland, min_water_area))
     except OSError as e:
-        UI.lvprint(1, "   WARNING: the water beyond the tile's border was not",
+        UI.lvprint(1, "   WARNING: the lakes over the tile's border were not",
                    f"written ({e}); lakes may change colour at the border.")
     # Written also when empty, so that step 2 never reads the lakes of an
     # earlier step 1 (#148).

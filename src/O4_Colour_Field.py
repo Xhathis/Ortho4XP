@@ -230,8 +230,8 @@ def apply(image, reference, neighbours=None):
 # by step 3's DSF build (which reads the mesh anyway) before any texture of
 # that step is converted, dropped at the end of the step
 inland_water = {}
-# {tile: [rings]}: the inland water beyond its border, from step 1's
-# OSM shapes, largest first; a tile without an entry does not know it (#284)
+# {tile: [rings]}: the lakes that reach over its border, whole, from step 1's
+# OSM shapes, largest first; a tile without an entry does not know them (#284)
 border_water = {}
 # {tile: (N, 3, 2) float32 lon, lat of all its water triangles, sea and
 # inland}: which pieces of a texture are land (#189)
@@ -254,7 +254,7 @@ def set_inland_water(key, node_coords, tri_idx, tri_types):
 
 
 def set_border_water(lat, lon, polygons):
-    """Keeps step 1's water beyond the border of tile (lat, lon) (its
+    """Keeps step 1's lakes over the border of tile (lat, lon) (its
     polygons are tile-relative); None: not known."""
     key = "{:+03d}{:+04d}".format(lat, lon)
     if polygons is None:
@@ -386,25 +386,42 @@ def beyond_tile(a, lat, lon, til_x_left, til_y_top, zoomlevel, span,
     return out
 
 
-def water_around(tris, beyond, lat, lon, til_x_left, til_y_top, zoomlevel,
-                 size, span, reach=None):
-    """water_raster of the tile's own triangles, with the water beyond its
-    border: beyond (border_water's polygons), the lakes' real shapes, so
-    that the next tile sees the same water in its copy of the texture
-    (#284: a lake wide on one side of the border and narrow on the other
-    was faded to a dark water on one side only, a straight edge along 46 S
-    at 170.1 E). None: not known, the border's own pixels are copied
-    (beyond_tile, reach). None if there is no water."""
+def lake_groups(beyond):
+    """The passes of a lake step: the lakes over the tile's border and its
+    other lakes each on their own when the former are known (border_water),
+    else all together."""
+    return ("all",) if beyond is None else ("over", "own")
+
+
+def lake_mask(group, tris, beyond, lat, lon, til_x_left, til_y_top,
+              zoomlevel, size, span, reach=None):
+    """(size, size) float32 mask of a lake_groups group in the span x span
+    tiles from (til_x_left, til_y_top), or None if it has no water there.
+
+    "over": the lakes over the border, from their OSM shapes alone, on both
+    sides: the next tile has the same mask in its copy of the texture and
+    does the same to them (#284: a lake wide on one side of the border and
+    narrow on the other was faded to a dark water in one tile only, a
+    straight edge along 46 S at 170.1 E). "own": the tile's other lakes,
+    which the next tile does not know: a dark one beside a turquoise border
+    lake would tint that on one side only (20 levels at 49.3 S, 73 W).
+    "all": the border lakes are not known, the water at the border is
+    copied beyond it (beyond_tile, reach)."""
+    if group == "over":
+        m = polygon_raster(beyond, til_x_left, til_y_top, zoomlevel, size,
+                           span)
+        return m if m.any() else None
     own = water_raster(tris, til_x_left, til_y_top, zoomlevel, size, span)
-    if beyond is None:
-        return None if own is None else beyond_tile(
-            own, lat, lon, til_x_left, til_y_top, zoomlevel, span, reach)
-    out = polygon_raster(beyond, til_x_left, til_y_top, zoomlevel, size, span)
-    (i0, i1, j0, j1) = tile_box(size, lat, lon, til_x_left, til_y_top,
-                                zoomlevel, span)
-    if i0 < i1 and j0 < j1:
-        out[j0:j1, i0:i1] = 0 if own is None else own[j0:j1, i0:i1]
-    return out if out.any() else None
+    if own is None:
+        return None
+    if group == "all":
+        return beyond_tile(own, lat, lon, til_x_left, til_y_top, zoomlevel,
+                           span, reach)
+    over = polygon_raster(beyond, til_x_left, til_y_top, zoomlevel, size, span)
+    if over.any():
+        # the mesh's shore is not quite the polygon's: no slivers of it left
+        own = numpy.where(_blur_image(over, 2.0) > 0.02, 0, own)
+    return own.astype(numpy.float32) if own.any() else None
 
 
 BEYOND_M = 300.0  # at a tile's border the water colour is that of the
