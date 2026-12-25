@@ -1848,14 +1848,13 @@ def lake_levels(polygons, dem, area_limit, alt_at=None):
 BORDER_WATER_REACH = 0.36
 
 
-def water_beyond(polygons, area_limit=0):
-    """The parts beyond the tile's border (tile-relative polygons, within
-    BORDER_WATER_REACH) of water polygons that reach over it, holes kept.
-    OSM gives a tile the whole shape of each lake it touches, so the two
-    tiles of a border know the same lake (#284)."""
+def border_water(polygons, area_limit=0):
+    """The water polygons (tile-relative) that reach over the tile's
+    border, whole up to BORDER_WATER_REACH beyond it, holes kept. OSM
+    gives a tile the whole shape of each lake it touches, so the two tiles
+    of a border know the same lake (#284)."""
     r = BORDER_WATER_REACH
-    around = geometry.box(-r, -r, 1 + r, 1 + r).difference(
-        geometry.box(0, 0, 1, 1))
+    around = geometry.box(-r, -r, 1 + r, 1 + r)
     out = []
     for pol in polygons:
         for polygon in ensure_MultiPolygon(pol).geoms:
