@@ -1008,6 +1008,7 @@ def include_water(vector_map, tile):
         (water_area, sea_equiv_area) = COAST.apply_water(
             [water_area, sea_equiv_area], tile, fixed=rivers)
     lake_candidates = []
+    inland = []  # drawn as X-Plane water with the photo over it
     if not water_area.is_empty:
         UI.vprint(1, "      Cleaning it.")
         try:
@@ -1027,6 +1028,7 @@ def include_water(vector_map, tile):
             2, "      Number of water Multipolygons : " + str(len(dico_water))
         )
         lake_candidates += list(dico_water.values())
+        inland = list(dico_water.values())
         UI.vprint(1, "      Encoding it.")
         vector_map.encode_MultiPolygon(
             dico_water,
@@ -1067,6 +1069,14 @@ def include_water(vector_map, tile):
             check=True,
             whole_area=True,
         )
+    # Written also when empty: the tile then knows there is none (#284).
+    try:
+        VECT.write_border_water(
+            FNAMES.border_water_file(tile.build_dir, tile.lat, tile.lon),
+            VECT.water_beyond(inland, min_water_area))
+    except OSError as e:
+        UI.lvprint(1, "   WARNING: the water beyond the tile's border was not",
+                   f"written ({e}); lakes may change colour at the border.")
     # Written also when empty, so that step 2 never reads the lakes of an
     # earlier step 1 (#148).
     # Whole lakes within the 3x3 tiles, sampled on the neighbours' elevation

@@ -344,6 +344,7 @@ def build_tile(tile, white_retry_follows=False):
     IMG.choice_fails.pop(tile_coords, None)
     # set again by this step's DSF build, before any conversion (#181)
     CF.inland_water.pop(tile_coords, None)
+    CF.border_water.pop(tile_coords, None)
     CF.all_water.pop(tile_coords, None)
     CF.max_altitude.pop(tile_coords, None)
     dsf_result = {"ok": 0, "preview_failed": None}
@@ -422,6 +423,7 @@ def build_tile(tile, white_retry_follows=False):
     _note_watermarks(tile, IMG.watermark_imgs.pop(tile_coords, {}))
     _note_choice_fails(tile, IMG.choice_fails.pop(tile_coords, {}))
     CF.inland_water.pop(tile_coords, None)  # up to ~100 MB for a large tile
+    CF.border_water.pop(tile_coords, None)
     CF.all_water.pop(tile_coords, None)
     CF.max_altitude.pop(tile_coords, None)
     # Only activate a complete tile: a DSF that references missing textures
@@ -556,6 +558,7 @@ def _remove_mesh_files(build_dir, lat, lon):
     remove_if_exists(
         os.path.join(build_dir, "Data" + FNAMES.short_latlon(lat, lon) + ".apt")
     )
+    remove_if_exists(FNAMES.border_water_file(build_dir, lat, lon))
     # The tile's masks go with its mesh (#142): only step 3 reads them, and
     # step 3 cannot run without the mesh; step 2.5 makes them anew. They
     # were kept for good (17.7 GB for the user's 1,598 tiles).

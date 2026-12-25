@@ -230,6 +230,9 @@ def apply(image, reference, neighbours=None):
 # by step 3's DSF build (which reads the mesh anyway) before any texture of
 # that step is converted, dropped at the end of the step
 inland_water = {}
+# {tile: [rings]}: the inland water beyond its border, from step 1's
+# OSM shapes, largest first; a tile without an entry does not know it (#284)
+border_water = {}
 # {tile: (N, 3, 2) float32 lon, lat of all its water triangles, sea and
 # inland}: which pieces of a texture are land (#189)
 all_water = {}
@@ -250,6 +253,26 @@ def set_inland_water(key, node_coords, tri_idx, tri_types):
         max_altitude[key] = float(nc[2::5].max())
 
 
+def set_border_water(lat, lon, polygons):
+    """Keeps step 1's water beyond the border of tile (lat, lon) (its
+    polygons are tile-relative); None: not known."""
+    key = "{:+03d}{:+04d}".format(lat, lon)
+    if polygons is None:
+        border_water.pop(key, None)
+        return
+    border_water[key] = [
+        [numpy.asarray(ring.coords, dtype=float)[:, :2] + (lon, lat)
+         for ring in [p.exterior] + list(p.interiors)]
+        # largest first: a lake on an island is drawn after the island
+        for p in sorted(polygons, key=lambda p: -abs(
+            _ring_area(p.exterior.coords)))]
+
+
+def _ring_area(coords):
+    a = numpy.asarray(coords, dtype=float)
+    return 0.5 * float((a[:-1, 0] * a[1:, 1] - a[1:, 0] * a[:-1, 1]).sum())
+
+
 SHORE_KEEP_M = 40.0  # the photo stays whole this far from the shore,
 SHORE_FADE_M = 200.0  # and is gone this much farther out (80 m showed
 # the straight line where an OSM lake meets a delta mapped as land)
@@ -268,6 +291,38 @@ KEEP_L = (18.0, 28.0)  # colour by these (L): sand bars and beaches inside
 # faded lake (+66+013, 2026-12-12); emerged sand bars are 25-40 lighter.
 
 
+def _raster_px(lonlat, til_x_left, til_y_top, zoomlevel, scale):
+    """(x, y) of points (..., 2) lon, lat in a raster of scale pixels per
+    tile from (til_x_left, til_y_top)."""
+    n = 2.0 ** zoomlevel
+    px = (lonlat[..., 0] / 360 + 0.5) * n - til_x_left
+    lat = numpy.radians(lonlat[..., 1])
+    py = (1 - numpy.log(numpy.tan(lat) + 1 / numpy.cos(lat)) / numpy.pi) / 2 \
+        * n - til_y_top
+    return (px * scale, py * scale)
+
+
+def polygon_raster(polygons, til_x_left, til_y_top, zoomlevel, size, span=16):
+    """(size, size) float32, 1 on polygons (border_water's: lists of rings,
+    the first the outline, the others holes) in the span x span tiles from
+    (til_x_left, til_y_top)."""
+    from PIL import ImageDraw
+    im = Image.new("L", (size, size), 0)
+    draw = ImageDraw.Draw(im)
+    for rings in polygons:
+        for (k, ring) in enumerate(rings):
+            (px, py) = _raster_px(ring, til_x_left, til_y_top, zoomlevel,
+                                  size / span)
+            if (px.max() < 0 or px.min() > size
+                    or py.max() < 0 or py.min() > size):
+                if k == 0:
+                    break  # none of it here, nor of its holes
+                continue
+            draw.polygon(list(zip(px.tolist(), py.tolist())),
+                         fill=0 if k else 255)
+    return numpy.asarray(im, dtype=numpy.float32) / 255
+
+
 def water_raster(tris, til_x_left, til_y_top, zoomlevel, size, span=16):
     """(size, size) float32, 1 on the inland water triangles (tris: (N, 3, 2)
     lon, lat) in the span x span tiles from (til_x_left, til_y_top) (16: a
@@ -275,13 +330,8 @@ def water_raster(tris, til_x_left, til_y_top, zoomlevel, size, span=16):
     if tris is None or not len(tris):
         return None
     from PIL import ImageDraw
-    n = 2.0 ** zoomlevel
-    px = (tris[..., 0] / 360 + 0.5) * n - til_x_left
-    lat = numpy.radians(tris[..., 1])
-    py = (1 - numpy.log(numpy.tan(lat) + 1 / numpy.cos(lat)) / numpy.pi) / 2 \
-        * n - til_y_top
-    scale = size / span
-    (px, py) = (px * scale, py * scale)
+    (px, py) = _raster_px(tris, til_x_left, til_y_top, zoomlevel,
+                          size / span)
     near = ((px.max(1) >= 0) & (px.min(1) <= size)
             & (py.max(1) >= 0) & (py.min(1) <= size))
     if not near.any():
@@ -336,6 +386,27 @@ def beyond_tile(a, lat, lon, til_x_left, til_y_top, zoomlevel, span,
     return out
 
 
+def water_around(tris, beyond, lat, lon, til_x_left, til_y_top, zoomlevel,
+                 size, span, reach=None):
+    """water_raster of the tile's own triangles, with the water beyond its
+    border: beyond (border_water's polygons), the lakes' real shapes, so
+    that the next tile sees the same water in its copy of the texture
+    (#284: a lake wide on one side of the border and narrow on the other
+    was faded to a dark water on one side only, a straight edge along 46 S
+    at 170.1 E). None: not known, the border's own pixels are copied
+    (beyond_tile, reach). None if there is no water."""
+    own = water_raster(tris, til_x_left, til_y_top, zoomlevel, size, span)
+    if beyond is None:
+        return None if own is None else beyond_tile(
+            own, lat, lon, til_x_left, til_y_top, zoomlevel, span, reach)
+    out = polygon_raster(beyond, til_x_left, til_y_top, zoomlevel, size, span)
+    (i0, i1, j0, j1) = tile_box(size, lat, lon, til_x_left, til_y_top,
+                                zoomlevel, span)
+    if i0 < i1 and j0 < j1:
+        out[j0:j1, i0:i1] = 0 if own is None else own[j0:j1, i0:i1]
+    return out if out.any() else None
+
+
 BEYOND_M = 300.0  # at a tile's border the water colour is that of the
 BLEND_M = 1500.0  # water within this of the border on both sides (the next
 # tile's as the border's copy), blended into the tile's own colour over
@@ -387,8 +458,9 @@ def water_colour(ref3, water3, metres_per_px, inside=None):
     reference pieces around a texture; water3 its inland water mask, at any
     size): the water colour from the reference's water only, away from its
     shore, and how far it is known (0..1, WATER_KNOWN). inside: (i0, i1,
-    j0, j1), the tile in ref3's pixels (tile_box): the colour at its border
-    is then that of the water near the border on both sides (BEYOND_M)."""
+    j0, j1), the tile in ref3's pixels (tile_box), when the water beyond its
+    border is only guessed: the colour at its border is then that of the
+    water near the border on both sides (BEYOND_M)."""
     n = ref3.size[0]
     ref = numpy.asarray(ref3.convert("RGB"), dtype=numpy.float32)
     m = numpy.asarray(Image.fromarray(water3, "F").resize(
@@ -409,12 +481,25 @@ def water_colour(ref3, water3, metres_per_px, inside=None):
     if inside is not None:
         (i0, i1, j0, j1) = inside
         (r, c) = numpy.ogrid[0:n, 0:n]
-        # distance (pixels) to the tile's border, negative outside
-        d = numpy.minimum(numpy.minimum(c - i0, i1 - 1 - c),
-                          numpy.minimum(r - j0, j1 - 1 - r)).astype(numpy.float32)
+        # distance (pixels) to the tile's border, negative outside; where
+        # the tile goes on past ref3's edge that edge is no border
+        d = numpy.full((n, n), 2.0 * n, numpy.float32)
+        for (dist, cut) in ((c - i0, i0 <= 0), (i1 - 1 - c, i1 >= n),
+                            (r - j0, j0 <= 0), (j1 - 1 - r, j1 >= n)):
+            if not cut:
+                d = numpy.minimum(d, dist)
         band = core * (numpy.abs(d) <= BEYOND_M / m_px)
         (near, bn) = _normalised(ref, band, WATER_SIGMA_M / m_px)
-        t = numpy.clip(1 - d / (BLEND_M / m_px), 0, 1) * (bn > WATER_KNOWN)
+        # farther off, where the band is out of the fine average's reach,
+        # its wide one; both held as the colour itself is. A cut where the
+        # fine one ended drew a line along the border 420 m off it, 25
+        # levels on a glacier's lake at 49.09 S, 74 W (#284)
+        (far, bf) = _normalised(ref, band, WATER_WIDE_M / m_px)
+        s = numpy.clip((bn - WATER_KNOWN) / (0.5 - WATER_KNOWN), 0, 1)
+        near = far + (numpy.clip(near, far - WATER_HOLD, far + WATER_HOLD)
+                      - far) * s[..., None]
+        t = (numpy.clip(1 - d / (BLEND_M / m_px), 0, 1)
+             * numpy.clip(bf / WATER_KNOWN, 0, 1))
         colour = colour + (near - colour) * t[..., None]
     third = (slice(n // 3, 2 * n // 3),) * 2
     return (numpy.ascontiguousarray(colour[third]),

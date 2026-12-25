@@ -105,6 +105,10 @@ Settings marked *opt-in* are off by default.
   `sea_seams`, `remove_watermarks`. A winter capture whose snow lies in
   shade (blue) joins its snowy neighbours' provider even where that
   provider's bright roofs look like snow (#208).
+- `lake_fade` across a tile border uses the lake's real shape on both
+  sides, so both tiles fade it alike; the dark or pale straight edges in
+  border lakes are gone (#284). Lakes across a border are judged flat on
+  the same elevation in both tiles (#281).
 - `grey_placeholders` (*opt-in*): GO2's grey-white grain pieces over
   water (and on land where no snow falls), which it serves instead of a
   photo without an error, are taken from the `imagery_fallback`
@@ -128,6 +132,9 @@ Settings marked *opt-in* are off by default.
   scaled by that depth (#206). Both downloads are retried over 7.5
   minutes; a tile with sea whose survey still cannot be had gets no DSF
   (an ERROR), not a floor unlike its neighbours' (#215).
+- Water points of the XP12 sea terrains (sea and large lakes) get a flat
+  normal: tilted ones flickered as fans (#282); `tile_lint.py` flags them
+  (#283).
 - DSF: 32-bit quadtree positions for deep pools, overflow pools, sea
   nodes of walled-in triangles (#146, #153, #164).
 

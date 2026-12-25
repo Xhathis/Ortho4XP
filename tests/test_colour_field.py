@@ -312,9 +312,10 @@ def test_tiles_meet_at_one_water_colour():
     (cb, _) = CF.water_colour(im, wb, mpp, (48, n, 0, n))
     # the middle third is columns 32..63: the border at its column 16
     assert numpy.abs(ca[:, 15] - cb[:, 16]).max() < 3
-    # each tile's own colour away from the border is its own water's
+    # 850 m off the border about half of its colour (16 levels from the
+    # water's own there) is left of the blend over BLEND_M
     (ra, _) = CF.water_colour(im, wa, mpp)
-    assert numpy.abs(ca[:, 0] - ra[:, 0]).max() < 6
+    assert numpy.abs(ca[:, 0] - ra[:, 0]).max() < 9
 
 
 def _mosaic_textures():

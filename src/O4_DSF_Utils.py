@@ -20,6 +20,7 @@ import O4_Mesh_Utils as MESH
 import O4_Overlay_Utils as OVL
 import O4_Sea_Floor as SEAF
 import O4_UI_Utils as UI
+import O4_Vector_Utils as VECT
 import O4_XP_Water as XPW
 
 quad_init_level = 3
@@ -804,6 +805,10 @@ def build_dsf(tile, download_queue):
     # the lake fade of this step's conversions (#181) needs them
     CF.set_inland_water(FNAMES.short_latlon(tile.lat, tile.lon), node_coords,
                         tri_idx, tri_types)
+    CF.set_border_water(
+        tile.lat, tile.lon, None if tile.use_masks_for_inland
+        else VECT.read_border_water(FNAMES.border_water_file(
+            tile.build_dir, tile.lat, tile.lon)))
 
     # 3 Recut water tris for XP12
     UI.vprint(1, "-> Adapting water triangles to XP12 requirements")
