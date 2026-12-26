@@ -4297,27 +4297,41 @@ def _sea_seams(tile, big_image, til_x_left, til_y_top, zoomlevel):
         return big_image
     coords = FNAMES.short_latlon(tile.lat, tile.lon)
     size = SEAMS.WORK_PX
-    water = CF.water_raster(CF.all_water.get(coords), til_x_left, til_y_top,
-                            zoomlevel, size)
+    water = None
+    ice = snow_possible(coords)
+    tiles = texture_tiles(til_x_left, til_y_top, zoomlevel)
+    if len(tiles) > 1 and CF.all_water.get(coords) is not None:
+        # A texture over the tile's border: the next tile levels its own
+        # copy and must see the same sea. Each took its own triangles and
+        # copied the border's pixels beyond, found other seams and moved
+        # the water along the border by up to 18 levels (46.895 S, 168 E;
+        # #286). The mask shows the sea on both sides. Whether ice is
+        # possible is asked of the latitude, not of one tile's summits.
+        water = XPW.sea_of_mask(tile, til_x_left, til_y_top, zoomlevel, size)
+        ice = any(lat >= SNOW_LAT or lat + 1 <= -SNOW_LAT
+                  for (lat, _) in tiles)
     if water is None:
-        return big_image
-    # inland water is lake_seams' (#183): the sea is all water but that
-    inland = CF.water_raster(CF.inland_water.get(coords), til_x_left,
-                             til_y_top, zoomlevel, size)
-    if inland is not None:
-        water = numpy.clip(water - inland, 0, 1)
-        if not water.any():
+        water = CF.water_raster(CF.all_water.get(coords), til_x_left,
+                                til_y_top, zoomlevel, size)
+        if water is None:
             return big_image
-    # the sea goes on beyond the tile's border as at the border: no shore
-    # there (the tile knows only its own water)
-    water = CF.beyond_tile(water, tile.lat, tile.lon, til_x_left, til_y_top,
-                           zoomlevel, 16)
+        # inland water is lake_seams' (#183): the sea is all water but that
+        inland = CF.water_raster(CF.inland_water.get(coords), til_x_left,
+                                 til_y_top, zoomlevel, size)
+        if inland is not None:
+            water = numpy.clip(water - inland, 0, 1)
+        # no mask (none was made: no shore in this texture, or masks are
+        # not in use): the sea goes on beyond the tile's border as at it
+        water = CF.beyond_tile(water, tile.lat, tile.lon, til_x_left,
+                               til_y_top, zoomlevel, 16)
+    if not water.any():
+        return big_image
     n = big_image.size[0]
     (lat, _) = GEO.gtile_to_wgs84(til_x_left + 8, til_y_top + 8, zoomlevel)
     m_px = GEO.webmercator_pixel_size(lat, zoomlevel) * 4096 / n
     alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
     out = SEA_SEAMS.level_seams(big_image.convert("RGB"), water, m_px,
-                                ice=snow_possible(coords))
+                                ice=ice)
     if out is big_image or alpha is None:
         return out
     out.putalpha(alpha)

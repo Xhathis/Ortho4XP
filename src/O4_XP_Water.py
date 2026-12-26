@@ -195,6 +195,35 @@ def _block(path):
     return arr
 
 
+def sea_of_mask(tile, til_x, til_y, zoomlevel, size):
+    """(size, size) float32, 1 on the sea of the texture whose top left tile
+    is (til_x, til_y), from the step 2.5 mask it lies in; None if it has none
+    (all sea or all land there, or the texture is below mask_zl).
+
+    The masks are drawn from the meshes of the tile and its neighbours: on a
+    texture over a tile's border they show the sea on both sides, the same
+    in both tiles' masks (#286). 255 is land or inland water, the sea is
+    below it (its shore blur included)."""
+    mask_zl = getattr(tile, "mask_zl", None)
+    if mask_zl is None or zoomlevel < mask_zl:
+        return None
+    factor = 2 ** (zoomlevel - mask_zl)
+    m_til_x = (int(til_x / factor) // 16) * 16
+    m_til_y = (int(til_y / factor) // 16) * 16
+    path = os.path.join(FNAMES.mask_dir(tile.lat, tile.lon),
+                        FNAMES.legacy_mask(m_til_x, m_til_y))
+    if not os.path.isfile(path):
+        return None
+    with Image.open(path) as im:
+        side = im.size[0] // factor
+        x0 = int((til_x - factor * m_til_x) / 16) * side
+        y0 = int((til_y - factor * m_til_y) / 16) * side
+        part = im.convert("L").crop((x0, y0, x0 + side, y0 + side))
+    sea = part.point([255] * 255 + [0])
+    return numpy.asarray(sea.resize((size, size), Image.Resampling.BOX),
+                         dtype=numpy.float32) / 255
+
+
 def _mosaic(tile, m_til_x, m_til_y):
     """The masks of block (m_til_x, m_til_y) at mask_zl and of its 8
     neighbours as one (3 BLOCK)^2 array; None if none of them exists.
