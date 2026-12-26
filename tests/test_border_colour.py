@@ -208,3 +208,74 @@ def test_a_failed_or_white_one_is_left_out(near, monkeypatch):
     assert IMG._neighbour_images(tile(12), x, y, ZL, "T")[(1, 0)] is None
     d = FNAMES.jpeg_file_dir_from_attributes(55, 12, ZL, PROV)
     assert not os.path.isdir(d) or os.listdir(d) == []
+
+
+def write_sea_mesh(lat, lon, land):
+    """A mesh of tile (lat, lon): sea on a fine grid, but land where
+    land(lon, lat) of a cell's centre says so (cells 1/64 degree)."""
+    n = 64
+    lines = ["MeshVersionFormatted 1.3", "Dimension 3", "", "Vertices",
+             str((n + 1) ** 2)]
+    lines += [f"{lon + i / n} {lat + j / n} 0 0"
+              for j in range(n + 1) for i in range(n + 1)]
+    lines += ["", "Normals", str((n + 1) ** 2)] + ["0 0"] * (n + 1) ** 2
+    tris = []
+    for j in range(n):
+        for i in range(n):
+            if abs(lat + j / n - 55.5) > .06 or abs(lon + i / n - 13) > .12:
+                continue  # only the ground around the texture: few masks
+            a = j * (n + 1) + i + 1
+            kind = 0 if land(lon + (i + .5) / n, lat + (j + .5) / n) else 2
+            tris += [f"{a} {a + 1} {a + n + 2} {kind}",
+                     f"{a} {a + n + 2} {a + n + 1} {kind}"]
+    lines += ["", "Triangles", str(len(tris))] + tris
+    d = FNAMES.build_dir(lat, lon, "")
+    os.makedirs(d, exist_ok=True)
+    with open(FNAMES.mesh_file(d, lat, lon), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return d
+
+
+@pytest.mark.parametrize("tech", ["XP12", "XP11 + bathy"])
+def test_the_shore_beyond_the_border_counts_in_both_tiles(monkeypatch, tmp_path,
+                                                          tech):
+    import shutil
+
+    import O4_Mask_Utils as MASK
+    import O4_UI_Utils as UI
+    import O4_XP_Water as XPW
+    monkeypatch.setattr(UI, "red_flag", False)
+    monkeypatch.setattr(UI, "is_working", 0)
+    monkeypatch.setattr(UI, "progress_bar", lambda *a: None)
+    monkeypatch.setattr(XPW, "FADE_M", 3000.0)
+    monkeypatch.setattr(FNAMES, "Utils_dir", str(tmp_path))
+    Image.new("L", (1, 128), 80).save(tmp_path / "water_transition.png")
+    zl = 14
+    (x, y) = GEO.wgs84_to_orthogrid(55.5, 12.9999, zl)
+    # land just east of the border texture, in the next block
+    (_, west) = GEO.gtile_to_wgs84(x + 16, y, zl)
+    (_, east) = GEO.gtile_to_wgs84(x + 32, y, zl)
+    fades = {}
+    for lon in (12, 13):
+        write_sea_mesh(55, lon, lambda a, b: west + .03 < a < west + .1)
+    for lon in (12, 13):
+        t = types.SimpleNamespace(
+            lat=55, lon=lon, build_dir=FNAMES.build_dir(55, lon, ""),
+            grouped=False, mask_zl=zl, use_masks_for_inland=False,
+            ratio_water=0.25, masks_use_DEM_too=False, masks_custom_extent="",
+            masking_mode="sand", masks_width=100, distance_masks_too=False,
+            water_tech=tech, imprint_masks_to_dds=True, default_zl=zl,
+            zone_list=[], cover_airports_with_highres="False")
+        monkeypatch.setattr(MASK, "fit_mask_zl", lambda t: None)
+        assert MASK.build_masks(t) == 1
+        fades[lon] = XPW.shore_fade(t, x, y, zl)
+        beyond = os.path.join(FNAMES.mask_dir(55, lon), FNAMES.MASKS_BEYOND)
+        assert os.path.isdir(beyond) == (tech == "XP12" and lon == 12)
+    for lon in (12, 13):
+        shutil.rmtree(FNAMES.mask_dir(55, lon), ignore_errors=True)
+        shutil.rmtree(FNAMES.build_dir(55, lon, ""), ignore_errors=True)
+    assert east > west
+    if tech == "XP12":
+        assert fades[12] is not None and fades[13] is not None
+        assert numpy.abs(fades[12] - fades[13]).max() < 0.02
+        assert fades[13].min() < 0.9  # the shore is seen at all

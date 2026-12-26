@@ -237,8 +237,12 @@ def _mosaic(tile, m_til_x, m_til_y):
     blocks = {}
     for j in (-1, 0, 1):
         for i in (-1, 0, 1):
-            blocks[(i, j)] = _block(os.path.join(folder, FNAMES.legacy_mask(
-                m_til_x + 16 * i, m_til_y + 16 * j)))
+            name = FNAMES.legacy_mask(m_til_x + 16 * i, m_til_y + 16 * j)
+            block = _block(os.path.join(folder, name))
+            if block is None:  # past the tile's border (#286)
+                block = _block(os.path.join(folder, FNAMES.MASKS_BEYOND,
+                                            name))
+            blocks[(i, j)] = block
     if all(b is None for b in blocks.values()):
         return None
     centre = blocks[(0, 0)]
