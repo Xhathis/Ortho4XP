@@ -170,6 +170,12 @@ def download_textures(
         IMG.snow_free_regions(tile, worker_count)
         if UI.red_flag:
             return 0
+    if IMG.colour_field and held:
+        # both tiles of a border colour its textures alike (#285)
+        IMG.fetch_near_textures(tile, [item[1:] for item in held],
+                                worker_count)
+        if UI.red_flag:
+            return 0
     for item in held or ():
         convert_queue.put(item)
     return 1
