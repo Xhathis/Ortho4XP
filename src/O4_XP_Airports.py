@@ -16,6 +16,8 @@ draws those only for an airport taken from Global Airports itself (#124).
 
 apt.dat (~400 MB) is read once into a small index next to the tile data
 (tmp/xp_flatten_airports.json) and read again only when apt.dat changes.
+A second index holds every runway and helipad, for step 3's airport covers
+(landing_boxes, #287).
 """
 import hashlib
 import json
@@ -49,6 +51,10 @@ EDGE_INSET = 1e-6
 
 def index_path():
     return os.path.join(FNAMES.Tmp_dir, "xp_flatten_airports.json")
+
+
+def landing_index_path():
+    return os.path.join(FNAMES.Tmp_dir, "xp_landing_places.json")
 
 
 def find_apt_dat(overlay_srcs):
@@ -153,17 +159,50 @@ def _read_index(path, stamp):
     return data.get("airports")
 
 
+def parse_landing_places(lines):
+    """[[lat0, lon0, lat1, lon1]] of every runway (row 100), water runway
+    (101) and helipad (102) in apt.dat lines (str or bytes): all airports,
+    seaplane bases and heliports X-Plane has, but those it marks closed
+    ("[X]" before the name)."""
+    ends = {"100": ((9, 10), (18, 19)), "101": ((4, 5), (7, 8)),
+            "102": ((2, 3),)}
+    out = []
+    closed = False
+    for line in lines:
+        if isinstance(line, bytes):
+            line = line.decode("utf-8", "replace")
+        p = line.split()
+        if not p:
+            continue
+        if p[0] in ("1", "16", "17"):
+            closed = len(p) > 5 and p[5].upper().startswith("[X]")
+        elif p[0] in ends and not closed:
+            try:
+                pts = [(float(p[i]), float(p[j])) for (i, j) in ends[p[0]]]
+            except (IndexError, ValueError):
+                continue
+            (lats, lons) = zip(*pts)
+            out.append([min(lats), min(lons), max(lats), max(lons)])
+    return out
+
+
 def load_airports(apt_dat):
-    """The flatten airports of apt_dat, through the index (rebuilt when
-    apt.dat's path, size or time changed; parallel batch workers wait for
-    the one building it). None when apt.dat cannot be read."""
+    """The flatten airports of apt_dat (see _load_indexed)."""
+    return _load_indexed(apt_dat, index_path(), parse_apt_dat,
+                         "airports it flattens",
+                         "airports X-Plane flattens are not matched")
+
+
+def _load_indexed(apt_dat, path, parse, what, consequence):
+    """What parse reads from apt_dat, through the index at path (rebuilt
+    when apt.dat's path, size or time changed; parallel batch workers wait
+    for the one building it). None when apt.dat cannot be read."""
     try:
         st = os.stat(apt_dat)
     except OSError:
         return None
     stamp = {"path": os.path.normcase(os.path.abspath(apt_dat)),
              "size": st.st_size, "mtime_ns": st.st_mtime_ns}
-    path = index_path()
     airports = _read_index(path, stamp)
     if airports is not None:
         return airports
@@ -173,14 +212,14 @@ def load_airports(apt_dat):
         airports = _read_index(path, stamp)  # built while we waited?
         if airports is not None:
             return airports
-        UI.vprint(1, "   Reading X-Plane's apt.dat for airports it flattens",
+        UI.vprint(1, "   Reading X-Plane's apt.dat for", what,
                   "(once per apt.dat version).")
         try:
             with open(apt_dat, "rb") as f:
-                airports = parse_apt_dat(f)
+                airports = parse(f)
         except OSError as e:
             UI.lvprint(1, "   WARNING: could not read", apt_dat,
-                       f"({e}); airports X-Plane flattens are not matched.")
+                       f"({e}); {consequence}.")
             return None
         tmp = FNAMES.temp_path_for(path)
         with open(tmp, "w", encoding="utf-8") as f:
@@ -296,6 +335,23 @@ def _tile_airports(overlay_srcs):
               "custom_overlay_src: airports X-Plane flattens are not",
               "matched.")
     return []
+
+
+def landing_boxes(overlay_srcs):
+    """parse_landing_places of X-Plane's apt.dat; [] without an X-Plane
+    installation. One that is set up but cannot be read stops the build
+    (#259): this tile's covers would not match its neighbours'."""
+    apt_dat = find_apt_dat(overlay_srcs)
+    boxes = apt_dat and _load_indexed(
+        apt_dat, landing_index_path(), parse_landing_places,
+        "its landing places", "they are not covered at higher zoom level")
+    if boxes is None and _apt_dat_expected(overlay_srcs):
+        UI.lvprint(0, "ERROR: X-Plane's Global Airports apt.dat not found",
+                   "or not readable next to custom_overlay_src",
+                   f"({apt_dat or 'not found'}): stopping, so that no",
+                   "airport misses its higher zoom level.")
+        UI.red_flag = True
+    return boxes or []
 
 
 def flatten_areas_for_tile(tile, overlay_srcs):

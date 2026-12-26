@@ -406,7 +406,7 @@ cfg_tile_vars = {
         "type": str,
         "default": "False",
         "values": ("False", "True", "ICAO", "Existing"),
-        "hint": 'When set, textures above airports will be upgraded to a higher zoomlevel, the imagery being the same as the one they would otherwise receive. Can be limited to airports with an ICAO code for tiles with so many airports. Exceptional: use "Existing" to (try to) derive custom zl zones from the textures directory of an existing tile.',
+        "hint": 'When set, textures around every landing place (airports, airstrips, seaplane bases, heliports and helipads, from OSM and from X-Plane) will be upgraded to a higher zoomlevel, the imagery being the same as the one they would otherwise receive. Places in the next tile count too when they are near the border. Can be limited to airports with an ICAO code for tiles with so many airports. Exceptional: use "Existing" to (try to) derive custom zl zones from the textures directory of an existing tile.',
         "short_name": "high_zl_airports",
     },
     "cover_extent": {
