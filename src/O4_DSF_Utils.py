@@ -11,6 +11,7 @@ from collections import defaultdict
 from math import ceil, floor
 from PIL import Image, ImageDraw
 import subprocess
+import O4_Airport_Cover as ACOV
 import O4_Bathymetry as BATHY
 import O4_Colour_Field as CF
 import O4_File_Names as FNAMES
@@ -151,6 +152,32 @@ def block_zone_index(zone_mask, col_left, col_right, row_top, row_bottom,
     return int(zone_mask[r0 : r1 + 1, c0 : c1 + 1].max())
 
 
+def boxes_from_step1(tile):
+    """The airports step 1 kept for the tile's mesh, for the covers when
+    the tile's OSM airport layer is not on disk any more (#287)."""
+    try:
+        with open(FNAMES.apt_file(tile), "rb") as f:
+            dico_airports = pickle.load(f)
+    except (OSError, EOFError, pickle.UnpicklingError):
+        UI.lvprint(
+            1,
+            "   WARNING: File",
+            FNAMES.apt_file(tile),
+            "is missing (erased after Step 1?), cannot check airport info ",
+            "for upgraded zoomlevel.",
+        )
+        return []
+    boxes = []
+    for apt in dico_airports.values():
+        if (tile.cover_airports_with_highres == "ICAO"
+                and apt["key_type"] != "icao"):
+            continue
+        (xmin, ymin, xmax, ymax) = apt["boundary"].bounds
+        boxes.append((ymin + tile.lat, xmin + tile.lon,
+                      ymax + tile.lat, xmax + tile.lon))
+    return boxes
+
+
 def zone_list_to_ortho_dico(tile, airport_cover=True):
     # tile.zone_list is a list of 3-uples of the form
     # ([(lat0,lat0), ... ,(latN,lonN)], zoomlevel, provider_code)
@@ -162,54 +189,19 @@ def zone_list_to_ortho_dico(tile, airport_cover=True):
     airport_array = numpy.zeros((4096, 4096), dtype=numpy.bool_)
     if airport_cover and tile.cover_airports_with_highres in ("True", "ICAO"):
         UI.vprint(1, "-> Checking airport locations for upgraded zoomlevel.")
-        try:
-            with open(FNAMES.apt_file(tile), "rb") as f:
-                dico_airports = pickle.load(f)
-        except (OSError, EOFError, pickle.UnpicklingError):
-            UI.lvprint(
-                1,
-                "   WARNING: File",
-                FNAMES.apt_file(tile),
-                "is missing (erased after Step 1?), cannot check airport info ",
-                "for upgraded zoomlevel.",
-            )
-            dico_airports = {}
-        if tile.cover_airports_with_highres == "ICAO":
-            airports_list = [
-                airport
-                for airport in dico_airports
-                if dico_airports[airport]["key_type"] == "icao"
-            ]
-        else:
-            airports_list = dico_airports.keys()
-        for airport in airports_list:
-            (xmin, ymin, xmax, ymax) = dico_airports[airport]["boundary"].bounds
-            # extension
-            xmin -= 1000 * tile.cover_extent * GEO.m_to_lon(tile.lat)
-            xmax += 1000 * tile.cover_extent * GEO.m_to_lon(tile.lat)
-            ymax += 1000 * tile.cover_extent * GEO.m_to_lat
-            ymin -= 1000 * tile.cover_extent * GEO.m_to_lat
-            # round off to texture boundaries at tile.cover_zl zoomlevel
-            (til_x_left, til_y_top) = GEO.wgs84_to_orthogrid(
-                ymax + tile.lat, xmin + tile.lon, tile.cover_zl
-            )
-            (ymax, xmin) = GEO.gtile_to_wgs84(
-                til_x_left, til_y_top, tile.cover_zl
-            )
-            ymax -= tile.lat
-            xmin -= tile.lon
-            (til_x_left2, til_y_top2) = GEO.wgs84_to_orthogrid(
-                ymin + tile.lat, xmax + tile.lon, tile.cover_zl
-            )
-            (ymin, xmax) = GEO.gtile_to_wgs84(
-                til_x_left2 + 16, til_y_top2 + 16, tile.cover_zl
-            )
-            ymin -= tile.lat
-            xmax -= tile.lon
-            xmin = max(0, xmin)
-            xmax = min(1, xmax)
-            ymin = max(0, ymin)
-            ymax = min(1, ymax)
+        boxes = ACOV.cover_boxes(tile)
+        if boxes is None:
+            boxes = boxes_from_step1(tile)
+        for box in boxes:
+            (ymin, xmin, ymax, xmax) = ACOV.grown_to_textures(
+                box, tile.cover_extent, tile.cover_zl)
+            if (ymin >= tile.lat + 1 or ymax <= tile.lat
+                    or xmin >= tile.lon + 1 or xmax <= tile.lon):
+                continue
+            xmin = max(0, xmin - tile.lon)
+            xmax = min(1, xmax - tile.lon)
+            ymin = max(0, ymin - tile.lat)
+            ymax = min(1, ymax - tile.lat)
             # mark to airport_array
             colmin = round(xmin * 4095)
             colmax = round(xmax * 4095)
@@ -788,6 +780,8 @@ def build_dsf(tile, download_queue):
 
     
     dico_customzl = zone_list_to_ortho_dico(tile)
+    if UI.red_flag:
+        return 0  # X-Plane's apt.dat could not be read (#287)
     dico_sea_zl = sea_ortho_dico(tile, dico_customzl)
 
     # 1 Read mesh file

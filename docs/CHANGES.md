@@ -86,6 +86,10 @@ Settings marked *opt-in* are off by default.
   X-Plane's flatten, with their Global Airports 3D (#123, #124).
 - `aeroway=airstrip` lines are runways; lifecycle-prefixed tags are no
   airport (#130, #161).
+- Airport covers (`cover_airports_with_highres`) go on across a tile's
+  border, the same whichever tile is built first, and take every landing
+  place: airports, airstrips, seaplane bases, heliports and helipads,
+  from OSM and from X-Plane's apt.dat (#287).
 - Airport covers (`cover_airports_with_highres`) end at the shore: the
   sea inside the cover keeps the texture around it, so the cover's
   square edge (another capture) is not drawn across reefs and lagoons;
