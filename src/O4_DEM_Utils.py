@@ -548,7 +548,7 @@ class AreaAltitudes:
         if (i, j) == (0, 0) and (0, 0) not in self.dems:
             (source, fill_nodata) = self.own_source
             UI.vprint(1, "      The tile's own elevation, as its neighbours",
-                      "read it, for the lakes at the border:")
+                      "read it, for what crosses the border:")
             try:
                 self.dems[(0, 0)] = DEM(self.lat, self.lon, source,
                                         fill_nodata, margin=False)
@@ -565,7 +565,7 @@ class AreaAltitudes:
                 (source, fill_nodata) = setting
                 UI.vprint(1, "      Elevation of the neighbour tile",
                           FNAMES.short_latlon(lat, lon),
-                          "for the lakes crossing the border:")
+                          "for what crosses the border:")
                 try:
                     dem = DEM(lat, lon, source, fill_nodata, margin=False)
                 except (DEMError, OSError, ValueError, RuntimeError) as e:
@@ -573,7 +573,7 @@ class AreaAltitudes:
                         raise NeighbourDEMError(
                             "the elevation of neighbour tile "
                             f"{FNAMES.short_latlon(lat, lon)} could not be "
-                            f"read ({e}): a lake across the border would "
+                            f"read ({e}): a lake or runway across it would "
                             "get another level"
                         ) from e
                     UI.lvprint(1, "      NOTE: it could not be read",
