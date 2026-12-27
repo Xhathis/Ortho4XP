@@ -91,3 +91,11 @@ def lines(monkeypatch):
     yield out
     UI.stop_requested = False
     UI.red_flag = False
+
+
+@pytest.fixture(autouse=True)
+def no_reference_waits(monkeypatch):
+    """No test waits for the colour reference server (#288)."""
+    import O4_Imagery_Utils as IMG
+    monkeypatch.setattr(IMG, "REFERENCE_WAITS", (0,) * 4)
+    monkeypatch.setattr(IMG, "_reference_down", [0.0])

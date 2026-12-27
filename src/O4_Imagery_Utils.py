@@ -79,6 +79,22 @@ white_dds_names = {}
 # one asked: {tile coords: {file name: coarsest zoom level used}} (#116).
 coarse_imgs = {}
 failed_conversions = []  # DDS that could not be converted (see build_tile)
+# DDS not converted because COLOUR_REF's picture of the ground did not come
+# (#288): missing imagery, not a broken conversion, so a batch tries the
+# tile again later.
+missing_references = []
+# Waits before COLOUR_REF is asked again for a picture that did not come. A
+# texture that waited in vain stops the others waiting for a while: in a
+# long outage each of a tile's thousand textures would wait it out.
+REFERENCE_WAITS = (5, 15, 40, 60)
+REFERENCE_NO_WAIT = 600
+_reference_down = [0.0]  # time.time() until which nobody waits
+
+
+class ReferenceMissing(OSError):
+    """COLOUR_REF's picture of a texture's ground could not be had."""
+
+
 # A webmercator piece the provider has no image for (404) is cut from the
 # next lower zoom level, down to MAX_DOWN_SAMPLE levels below the one asked.
 # It was 5: GO2 has nothing finer than ZL9 in parts of Kane Basin (+79-070)
@@ -4387,6 +4403,26 @@ def _lake_fade(tile, big_image, til_x_left, til_y_top, zoomlevel):
 
 ################################################################################
 
+def _fetch_reference(ref_zl, x, y, ref):
+    """COLOUR_REF's piece from its server, asked again after
+    REFERENCE_WAITS (#288: one refused picture failed the whole tile)."""
+    for wait in REFERENCE_WAITS + (None,):
+        (ok, image) = get_wmts_image(ref_zl, x, y, ref, texture_session(1),
+                                     fallback=False, max_down_sample=0)
+        if ok:
+            _reference_down[0] = 0.0
+            return image
+        if UI.red_flag or time.time() < _reference_down[0]:
+            return None
+        if wait is None:
+            _reference_down[0] = time.time() + REFERENCE_NO_WAIT
+            return None
+        UI.vprint(1, f"   {COLOUR_REF} did not send a colour reference "
+                  f"(ZL{ref_zl} {x} {y}), asking again in {wait} s.")
+        if not _sleep_unless_stopped(wait):
+            return None
+
+
 def colour_reference(tile, til_x_left, til_y_top, zoomlevel):
     """COLOUR_REF's image of a texture's ground, or None. Its piece at
     zoomlevel - 4 (or at its max_zl, cropped) is kept on disk: a texture
@@ -4405,9 +4441,8 @@ def colour_reference(tile, til_x_left, til_y_top, zoomlevel):
         image = Image.open(path)
         image.load()
     except (OSError, ValueError):
-        (ok, image) = get_wmts_image(ref_zl, x, y, ref, texture_session(1),
-                                     fallback=False, max_down_sample=0)
-        if not ok:
+        image = _fetch_reference(ref_zl, x, y, ref)
+        if image is None:
             return None
         os.makedirs(file_dir, exist_ok=True)
         tmp = FNAMES.temp_path_for(path)
@@ -4431,7 +4466,8 @@ def colour_reference3(tile, til_x_left, til_y_top, zoomlevel, why):
             ref = colour_reference(tile, til_x_left + 16 * dx,
                                    til_y_top + 16 * dy, zoomlevel)
             if ref is None:
-                raise OSError(f"no {COLOUR_REF} colour reference ({why})")
+                raise ReferenceMissing(
+                    f"no {COLOUR_REF} colour reference ({why})")
             if ref3 is None:
                 n = ref.size[0]
                 ref3 = Image.new("RGB", (3 * n, 3 * n))

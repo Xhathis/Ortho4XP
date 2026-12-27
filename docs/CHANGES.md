@@ -119,6 +119,10 @@ Settings marked *opt-in* are off by default.
 - `sea_seams` and the shore fade look at the sea and the shore on both
   sides of a tile border, so the two tiles' water meets without faint
   steps (#286).
+- A colour reference picture (EOX, for `colour_field`, `lake_fade` and
+  the like) that does not come is asked for again for two minutes, and
+  counts as missing imagery: a batch tries the tile again later instead
+  of failing it (#288).
 - `grey_placeholders` (*opt-in*): GO2's grey-white grain pieces over
   water (and on land where no snow falls), which it serves instead of a
   photo without an error, are taken from the `imagery_fallback`
