@@ -90,6 +90,9 @@ Settings marked *opt-in* are off by default.
   border, the same whichever tile is built first, and take every landing
   place: airports, airstrips, seaplane bases, heliports and helipads,
   from OSM and from X-Plane's apt.dat (#287).
+- A runway across a tile border has the same profile in both tiles and
+  keeps it on the border; it used to step there, by 13 m at one strip
+  (#289).
 - Airport covers (`cover_airports_with_highres`) end at the shore: the
   sea inside the cover keeps the texture around it, so the cover's
   square edge (another capture) is not drawn across reefs and lagoons;

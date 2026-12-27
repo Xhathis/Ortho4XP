@@ -428,10 +428,30 @@ def include_airports(vector_map, tile):
     patches_area = include_xp_flatten_areas(
         vector_map, tile, xp_areas, dico_airports, patches_area, patches_list
     )
-    runway_taxiway_apron_area = APT.encode_runways_taxiways_and_aprons(
-        tile, airport_layer, dico_airports, vector_map, patches_list,
-        fit_dem=fit_dem,
+    # Runways across the tile's border: one profile in both tiles (#289),
+    # from both tiles' own elevation, as the lakes there (#281).
+    def built(lat, lon):
+        return built_neighbour_dem_setting(tile, lat, lon)
+
+    alt_at = DEM.AreaAltitudes(
+        tile.dem, tile.lat, tile.lon, built,
+        required=lambda lat, lon: built(lat, lon) is not None,
+        own_source=(tile.custom_dem, tile.fill_nodata or "to zero"),
     )
+    try:
+        runway_taxiway_apron_area = APT.encode_runways_taxiways_and_aprons(
+            tile, airport_layer, dico_airports, vector_map, patches_list,
+            fit_dem=fit_dem,
+            border=APT.border_runways(
+                tile, dico_airports,
+                lambda lat, lon: built(lat, lon) is not None, alt_at),
+        )
+    except DEM.DEMError as e:
+        UI.lvprint(0, "   ERROR: Elevation data:", str(e) + ". Stopping:",
+                   "build the tile again when the data service answers.")
+        UI.red_flag = True
+        return (0, 0)
+    del alt_at
     treated_area = ops.unary_union([patches_area, runway_taxiway_apron_area])
     APT.encode_hangars(tile, dico_airports, vector_map, patches_list)
     APT.flatten_helipads(airport_layer, vector_map, tile, treated_area)

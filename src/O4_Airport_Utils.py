@@ -1,5 +1,6 @@
 import pickle
 from math import floor, ceil, pi, cos, sin
+from types import SimpleNamespace
 import numpy
 from shapely import geometry, affinity, ops
 from PIL import Image, ImageDraw
@@ -1092,19 +1093,140 @@ def keep_tile_edge(before, after, pix, x0, x1, y0, y1):
 # Width of the ramp from a runway's profile back to the elevation data
 # around it (#166), as the flatten ramp of O4_XP_Airports.
 RUNWAY_RAMP_M = 100.0
-# No ramp at the tile edge (as VECT.weighted_alt): the neighbour tile's
-# edge has the data, unramped.
+# No ramp at the tile edge (as VECT.weighted_alt), but for the runways both
+# tiles have (border_runways): the neighbour tile's edge has the data,
+# unramped.
 RUNWAY_RAMP_EDGE = 0.0003
 
 
-def ramp_dem_to_runways(dem, profiles, width_m=RUNWAY_RAMP_M):
+################################################################################
+class _RunwayElevation:
+    """The elevation a border runway is fitted to: DEM.AreaAltitudes, with
+    the coarser sample spacing of the tiles it lies in, as both tiles must
+    judge its shape alike (VECT.runway_profile_fit)."""
+
+    def __init__(self, alt_at, line):
+        self.alt_vec = alt_at
+        self.step_deg = max(
+            [getattr(d, "step_deg", 0) or 0 for d in alt_at.dems_over(line)],
+            default=0)
+
+
+def _crossed_edges(start, end):
+    """The neighbours, as (i, j) steps east and north, whose edge with this
+    tile the centerline crosses."""
+    line = geometry.LineString([start, end])
+    edges = {(-1, 0): ((0, 0), (0, 1)), (1, 0): ((1, 0), (1, 1)),
+             (0, -1): ((0, 0), (1, 0)), (0, 1): ((0, 1), (1, 1))}
+    return [step for (step, ends) in edges.items()
+            if line.crosses(geometry.LineString(ends))]
+
+
+def _same_runway(a, b):
+    """Whether two (start, end, width) are one runway, or two pieces of
+    it: on one line, and overlapping. The same answer for (b, a)."""
+    m = numpy.array([VECT.scalx * GEO.lat_to_m, GEO.lat_to_m])
+    (la, lb) = (geometry.LineString(numpy.array(r[:2]) * m) for r in (a, b))
+    if min(la.length, lb.length) < 1:
+        return False
+    for (one, other) in ((la, lb), (lb, la)):
+        (p, q) = (numpy.array(c) for c in one.coords)
+        u = (q - p) / one.length
+        off = [numpy.array(c) - p for c in other.coords]
+        # half a width aside: the parallel runway next to it is another
+        if max(abs(v[0] * u[1] - v[1] * u[0]) for v in off) > max(
+                a[2], b[2]) / 2:
+            return False
+        along = sorted(float(v @ u) for v in off)
+        if along[0] >= one.length or along[1] <= 0:
+            return False
+    return True
+
+
+def _neighbour_runways(tile, i, j):
+    """The runways (start, end, width) tile (lat + j, lon + i) makes of its
+    own OSM airports, in this tile's coordinates; None without its layer."""
+    import O4_Airport_Cover as COVER  # it imports this module's users
+    lon = (tile.lon + i + 180) % 360 - 180
+    layer = COVER._tile_layer(tile.lat + j, lon)
+    if layer is None:
+        return None
+    there = SimpleNamespace(lat=tile.lat + j, lon=lon)
+    dico = {}
+    discover_airport_names(layer, dico)
+    attach_surfaces_to_airports(layer, dico)
+    sort_and_reconstruct_runways(there, layer, dico)
+    discard_unwanted_airports(there, dico)
+    shift = numpy.array([i, j])
+    return [(numpy.array(start) + shift, numpy.array(end) + shift, width)
+            for apt in dico.values()
+            for (_, start, end, width) in apt["runway"][1] + apt["runway"][2]]
+
+
+def border_runways(tile, dico_airports, is_built, alt_at):
+    """{(airport, n): (start, end, width, elevation)} for the runways that
+    cross the border into built tiles which have them too: the same centerline
+    and the same elevation in both tiles, so they are fitted to the same
+    profile and can keep it on the border (#289).
+
+    n counts the airport's runways as encode_runways_taxiways_and_aprons
+    does. Each tile knows an OSM runway's pieces only where they reach its
+    own map data (Salzburg, Anchorage): the centerline then runs between the
+    outermost ends either tile has. A runway a built neighbour does not have
+    is left out: it goes back to the elevation data on the border.
+    is_built(lat, lon); alt_at: DEM.AreaAltitudes, NaN where nothing is
+    built."""
+    out = {}
+    known = {}
+    for (airport, apt) in dico_airports.items():
+        for (n, (_, start, end, width)) in enumerate(
+                apt["runway"][1] + apt["runway"][2]):
+            steps = [(i, j) for (i, j) in _crossed_edges(start, end)
+                     if is_built(tile.lat + j, tile.lon + i)]
+            if not steps:
+                continue
+            pieces = [(numpy.array(start), numpy.array(end), width)]
+            for step in steps:
+                if step not in known:
+                    known[step] = _neighbour_runways(tile, *step)
+                same = [r for r in known[step] or []
+                        if _same_runway(pieces[0], r)]
+                if not same:
+                    pieces = []
+                    break
+                pieces += same
+            if not pieces:
+                UI.vprint(1, "   Runway of", airport, "across the tile's",
+                          "border is not in the neighbour's map data: it",
+                          "meets the elevation data there.")
+                continue
+            ends = [p for (a, b, _) in pieces for p in (a, b)]
+            (a, b) = max(
+                ((p, q) for p in ends for q in ends),
+                key=lambda pq: float(numpy.hypot(
+                    (pq[0][0] - pq[1][0]) * VECT.scalx,
+                    pq[0][1] - pq[1][1])))
+            # one direction in both tiles
+            (a, b) = sorted((numpy.round(a, 7), numpy.round(b, 7)),
+                            key=lambda p: (p[0], p[1]))
+            out[(airport, n)] = (
+                a, b, max(p[2] for p in pieces),
+                _RunwayElevation(alt_at, geometry.LineString([a, b])))
+    if out:
+        UI.vprint(1, f"   {len(out)} runway(s) across the tile's border get "
+                  "the neighbour's profile.")
+    return out
+
+
+def ramp_dem_to_runways(dem, profiles, width_m=RUNWAY_RAMP_M, shared=()):
     """Blend the elevation samples around runways to their profiles: the
     profile inside each runway, back to the data within width_m of its sides
     and ends (smoothstep). profiles: (start, end, width_m, polyfit) in tile
     coordinates, polyfit a VECT.runway_profile_fit profile (abscissa 0..1
     from start to end). Where ramps overlap (crossing runways), their
     heights are averaged by weight. dem.alt_dem is changed in place; returns
-    the samples changed.
+    the samples changed. shared: the indices of the profiles the neighbour
+    tile has too (border_runways), ramped on the tile's edge as well (#289).
 
     Without it the runway's edges carried the steps: the profile no longer
     follows the data's humps, and the terrain around still did (YSSY 16R:
@@ -1118,7 +1240,7 @@ def ramp_dem_to_runways(dem, profiles, width_m=RUNWAY_RAMP_M):
     mx = VECT.scalx * GEO.lat_to_m
     my = GEO.lat_to_m
     windows = []
-    for (start, end, width, polyfit) in profiles:
+    for (n, (start, end, width, polyfit)) in enumerate(profiles):
         reach = width / 2 + width_m
         (xs, ys) = zip(start, end)
         c0 = max(floor((min(xs) - reach / mx - dem.x0) / xstep), 0)
@@ -1126,7 +1248,8 @@ def ramp_dem_to_runways(dem, profiles, width_m=RUNWAY_RAMP_M):
         r0 = max(floor((dem.y1 - max(ys) - reach / my) / ystep), 0)
         r1 = min(ceil((dem.y1 - min(ys) + reach / my) / ystep), ny - 1)
         if c0 <= c1 and r0 <= r1:
-            windows.append((r0, r1, c0, c1, start, end, width, polyfit))
+            windows.append((r0, r1, c0, c1, start, end, width, polyfit,
+                            n in shared))
     if not windows:
         return 0
     r0 = min(w[0] for w in windows)
@@ -1138,7 +1261,10 @@ def ramp_dem_to_runways(dem, profiles, width_m=RUNWAY_RAMP_M):
     num = numpy.zeros(X.shape)
     den = numpy.zeros(X.shape)
     top = numpy.zeros(X.shape)
-    for (_, _, _, _, start, end, width, polyfit) in windows:
+    edge = numpy.clip(numpy.minimum(numpy.minimum(X, 1 - X),
+                                    numpy.minimum(Y, 1 - Y))
+                      / RUNWAY_RAMP_EDGE, 0, 1)
+    for (_, _, _, _, start, end, width, polyfit, both) in windows:
         p0 = numpy.array([start[0] * mx, start[1] * my])
         along = numpy.array([end[0] * mx, end[1] * my]) - p0
         length = float(numpy.hypot(*along))
@@ -1152,14 +1278,12 @@ def ramp_dem_to_runways(dem, profiles, width_m=RUNWAY_RAMP_M):
                            numpy.maximum(numpy.maximum(-t, t - length), 0))
         u = numpy.clip(1 - dist / width_m, 0, 1)
         w = u * u * (3 - 2 * u)
+        if not both:
+            w = w * edge
         z = VECT.profile_alt(polyfit, numpy.clip(t / length, 0, 1))
         num += w * z
         den += w
         top = numpy.maximum(top, w)
-    edge = numpy.clip(numpy.minimum(numpy.minimum(X, 1 - X),
-                                    numpy.minimum(Y, 1 - Y))
-                      / RUNWAY_RAMP_EDGE, 0, 1)
-    top *= edge
     near = top > 0
     window = alt[r0:r1 + 1, c0:c1 + 1]  # a view: written in place
     target = num[near] / den[near]
@@ -1169,10 +1293,13 @@ def ramp_dem_to_runways(dem, profiles, width_m=RUNWAY_RAMP_M):
 
 ################################################################################
 def encode_runways_taxiways_and_aprons(
-    tile, airport_layer, dico_airports, vector_map, patches_list, fit_dem=None
+    tile, airport_layer, dico_airports, vector_map, patches_list, fit_dem=None,
+    border=None,
 ):
     # fit_dem: the DEM the runway profiles are fitted to, unsmoothed (see
     # smooth_raster_over_airports); tile.dem when not given
+    # border: the runways the neighbour tile has too (border_runways)
+    border = border or {}
     if fit_dem is None:
         fit_dem = tile.dem
     seeds = {"RUNWAY": [], "TAXIWAY": [], "APRON": []}
@@ -1196,16 +1323,22 @@ def encode_runways_taxiways_and_aprons(
         alt_idx = index.Index()
         alt_dico = {}
         id = 0
+        shared = set()
         for (runway_pol, runway_start, runway_end, runway_width) in (
             apt["runway"][1] + apt["runway"][2]
         ):
+            runway_dem = fit_dem
+            if (airport, id) in border:
+                (runway_start, runway_end, runway_width, runway_dem) = border[
+                    (airport, id)]
+                shared.add(id)
             center_way = numpy.vstack((runway_start, runway_end))
             runway_length = VECT.length_in_meters(center_way)
             steps = int(max(runway_chunks, runway_length // 7))
             # Straight or one gentle vertical curve, not the DEM's humps
             # (#166).
             (linestring, polyfit) = VECT.runway_profile_fit(
-                center_way, steps, fit_dem
+                center_way, steps, runway_dem
             )
             alt_idx.insert(id, linestring.bounds)
             alt_dico[id] = (linestring, polyfit, runway_width)
@@ -1214,7 +1347,8 @@ def encode_runways_taxiways_and_aprons(
         runway_ids = set(range(id))
         # The terrain around meets the runway; before the taxiway fits, so
         # they meet it too (#166)
-        ramped += ramp_dem_to_runways(tile.dem, profiles[n_profiles:])
+        ramped += ramp_dem_to_runways(tile.dem, profiles[n_profiles:],
+                                      shared=shared)
         n_profiles = len(profiles)
         for wayid in apt["taxiway"][1]:
             taxiway = numpy.array(
@@ -1294,7 +1428,7 @@ def encode_runways_taxiways_and_aprons(
                 alti_way = numpy.array(
                     [
                         VECT.weighted_alt(node, alt_idx, alt_dico, tile.dem,
-                                          only=runway_ids)
+                                          only=runway_ids, shared=shared)
                         for node in outline
                     ]
                 ).reshape((len(outline), 1))
@@ -1314,7 +1448,8 @@ def encode_runways_taxiways_and_aprons(
                     alti_trav = numpy.array(
                         [
                             VECT.weighted_alt(node, alt_idx, alt_dico, tile.dem,
-                                              only=runway_ids)
+                                              only=runway_ids,
+                                              shared=shared)
                             for node in trav
                         ]
                     ).reshape((len(trav), 1))

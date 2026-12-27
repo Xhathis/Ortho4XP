@@ -1542,18 +1542,30 @@ def _alts_along_way(way, steps, dem):
     pts = numpy.array(
         [linestring.interpolate(x, normalized=True).coords[0] for x in s]
     ) * numpy.array([1 / scalx, 1])
-    return (linestring, s, numpy.asarray(dem.alt_vec(pts), dtype=float))
+    alts = numpy.asarray(dem.alt_vec(pts), dtype=float)
+    # NaN: a part of a border runway in a tile without elevation (#289)
+    known = numpy.isfinite(alts)
+    return (linestring, s[known], alts[known])
 
 
 ################################################################################
-def weighted_alt(node, alt_idx, alt_dico, dem, only=None):
+def weighted_alt(node, alt_idx, alt_dico, dem, only=None, shared=()):
     """only: the alt_dico ids allowed to weigh in (None: all). Runway nodes
     take their runways' profiles only: a taxiway fit has the same weight at
-    a crossing and bent the runway's edge there (#166)."""
+    a crossing and bent the runway's edge there (#166).
+
+    shared: the ids of runways that cross the tile's border with the same
+    profile in the neighbour tile (APT.border_runways). On the edge they
+    alone weigh in, elsewhere on it the elevation data is taken: what both
+    tiles have. The edge rule used to compare the scaled x with 1, so it
+    never acted at the east edge: a runway stood at its profile there and
+    at the data in the tile next to it, 13 m apart at -42+173 (#289)."""
     eps1 = 0.003
     eps2 = 0.0003
     alti = 0
     weights = 0
+    edge_alti = 0
+    edge_weights = 0
     (x, y) = (node[0] * scalx, node[1])
     pt = geometry.Point((x, y))
     for idx in alt_idx.intersection((x - eps1, y - eps1, x + eps1, y + eps1)):
@@ -1562,22 +1574,24 @@ def weighted_alt(node, alt_idx, alt_dico, dem, only=None):
         (linestring, leastsquarefit, width) = alt_dico[idx]
         dist = pt.distance(linestring) * GEO.lat_to_m
         weight = numpy.exp(-dist / (2 * width))
-        alti += (
-            profile_alt(
-                leastsquarefit, linestring.project(pt, normalized=True)
-            )
-            * weight
+        z = profile_alt(
+            leastsquarefit, linestring.project(pt, normalized=True)
         )
+        alti += z * weight
+        if idx in shared and dist <= width:
+            edge_alti += z * weight
+            edge_weights += weight
         # alti+=scipy.interpolate.splev(linestring.project(
         # pt,normalized=True),splinefit,der=0)*weight
         weights += weight
     if weights < 1e-6:
         return dem.alt(node)
-    if x < eps2 or x > 1 - eps2 or y < eps2 or y > 1 - eps2:
-        alpha = min(x / eps2, (1 - x) / eps2, y / eps2, (1 - y) / eps2)
-        return alpha * alti / weights + (1 - alpha) * dem.alt(node)
-    else:
-        return alti / weights
+    alpha = min(node[0], 1 - node[0], y, 1 - y) / eps2
+    if alpha < 1:
+        alpha = max(alpha, 0)
+        edge = edge_alti / edge_weights if edge_weights else dem.alt(node)
+        return alpha * alti / weights + (1 - alpha) * edge
+    return alti / weights
 
 
 ################################################################################
