@@ -113,6 +113,12 @@ Settings marked *opt-in* are off by default.
   sides, so both tiles fade it alike; the dark or pale straight edges in
   border lakes are gone (#284). Lakes across a border are judged flat on
   the same elevation in both tiles (#281).
+- `colour_field` colours a texture on a tile border alike in both tiles:
+  the photos around it that belong to the next tile are fetched, as small
+  copies, when that tile has not been built yet (#285).
+- `sea_seams` and the shore fade look at the sea and the shore on both
+  sides of a tile border, so the two tiles' water meets without faint
+  steps (#286).
 - `grey_placeholders` (*opt-in*): GO2's grey-white grain pieces over
   water (and on land where no snow falls), which it serves instead of a
   photo without an error, are taken from the `imagery_fallback`
