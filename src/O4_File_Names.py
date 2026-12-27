@@ -451,6 +451,11 @@ def viewfinderpanorama(lat, lon):
 ##############################################################################
 
 ##############################################################################
+# In a tile's mask folder: the masks of the blocks just beyond its border
+# (#286), for X-Plane's water colour at the shore (O4_XP_Water) only.
+MASKS_BEYOND = "beyond"
+
+
 def legacy_mask(m_til_x_left, m_til_y_top):
     return str(m_til_y_top) + "_" + str(m_til_x_left) + ".png"
 

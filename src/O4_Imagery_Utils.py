@@ -1,4 +1,5 @@
 import ast
+import hashlib
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from math import ceil, floor, gcd, log, pi, tan
 from pathlib import Path
 
@@ -77,6 +79,22 @@ white_dds_names = {}
 # one asked: {tile coords: {file name: coarsest zoom level used}} (#116).
 coarse_imgs = {}
 failed_conversions = []  # DDS that could not be converted (see build_tile)
+# DDS not converted because COLOUR_REF's picture of the ground did not come
+# (#288): missing imagery, not a broken conversion, so a batch tries the
+# tile again later.
+missing_references = []
+# Waits before COLOUR_REF is asked again for a picture that did not come. A
+# texture that waited in vain stops the others waiting for a while: in a
+# long outage each of a tile's thousand textures would wait it out.
+REFERENCE_WAITS = (5, 15, 40, 60)
+REFERENCE_NO_WAIT = 600
+_reference_down = [0.0]  # time.time() until which nobody waits
+
+
+class ReferenceMissing(OSError):
+    """COLOUR_REF's picture of a texture's ground could not be had."""
+
+
 # A webmercator piece the provider has no image for (404) is cut from the
 # next lower zoom level, down to MAX_DOWN_SAMPLE levels below the one asked.
 # It was 5: GO2 has nothing finer than ZL9 in parts of Kane Basin (+79-070)
@@ -4297,27 +4315,41 @@ def _sea_seams(tile, big_image, til_x_left, til_y_top, zoomlevel):
         return big_image
     coords = FNAMES.short_latlon(tile.lat, tile.lon)
     size = SEAMS.WORK_PX
-    water = CF.water_raster(CF.all_water.get(coords), til_x_left, til_y_top,
-                            zoomlevel, size)
+    water = None
+    ice = snow_possible(coords)
+    tiles = texture_tiles(til_x_left, til_y_top, zoomlevel)
+    if len(tiles) > 1 and CF.all_water.get(coords) is not None:
+        # A texture over the tile's border: the next tile levels its own
+        # copy and must see the same sea. Each took its own triangles and
+        # copied the border's pixels beyond, found other seams and moved
+        # the water along the border by up to 18 levels (46.895 S, 168 E;
+        # #286). The mask shows the sea on both sides. Whether ice is
+        # possible is asked of the latitude, not of one tile's summits.
+        water = XPW.sea_of_mask(tile, til_x_left, til_y_top, zoomlevel, size)
+        ice = any(lat >= SNOW_LAT or lat + 1 <= -SNOW_LAT
+                  for (lat, _) in tiles)
     if water is None:
-        return big_image
-    # inland water is lake_seams' (#183): the sea is all water but that
-    inland = CF.water_raster(CF.inland_water.get(coords), til_x_left,
-                             til_y_top, zoomlevel, size)
-    if inland is not None:
-        water = numpy.clip(water - inland, 0, 1)
-        if not water.any():
+        water = CF.water_raster(CF.all_water.get(coords), til_x_left,
+                                til_y_top, zoomlevel, size)
+        if water is None:
             return big_image
-    # the sea goes on beyond the tile's border as at the border: no shore
-    # there (the tile knows only its own water)
-    water = CF.beyond_tile(water, tile.lat, tile.lon, til_x_left, til_y_top,
-                           zoomlevel, 16)
+        # inland water is lake_seams' (#183): the sea is all water but that
+        inland = CF.water_raster(CF.inland_water.get(coords), til_x_left,
+                                 til_y_top, zoomlevel, size)
+        if inland is not None:
+            water = numpy.clip(water - inland, 0, 1)
+        # no mask (none was made: no shore in this texture, or masks are
+        # not in use): the sea goes on beyond the tile's border as at it
+        water = CF.beyond_tile(water, tile.lat, tile.lon, til_x_left,
+                               til_y_top, zoomlevel, 16)
+    if not water.any():
+        return big_image
     n = big_image.size[0]
     (lat, _) = GEO.gtile_to_wgs84(til_x_left + 8, til_y_top + 8, zoomlevel)
     m_px = GEO.webmercator_pixel_size(lat, zoomlevel) * 4096 / n
     alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
     out = SEA_SEAMS.level_seams(big_image.convert("RGB"), water, m_px,
-                                ice=snow_possible(coords))
+                                ice=ice)
     if out is big_image or alpha is None:
         return out
     out.putalpha(alpha)
@@ -4371,6 +4403,26 @@ def _lake_fade(tile, big_image, til_x_left, til_y_top, zoomlevel):
 
 ################################################################################
 
+def _fetch_reference(ref_zl, x, y, ref):
+    """COLOUR_REF's piece from its server, asked again after
+    REFERENCE_WAITS (#288: one refused picture failed the whole tile)."""
+    for wait in REFERENCE_WAITS + (None,):
+        (ok, image) = get_wmts_image(ref_zl, x, y, ref, texture_session(1),
+                                     fallback=False, max_down_sample=0)
+        if ok:
+            _reference_down[0] = 0.0
+            return image
+        if UI.red_flag or time.time() < _reference_down[0]:
+            return None
+        if wait is None:
+            _reference_down[0] = time.time() + REFERENCE_NO_WAIT
+            return None
+        UI.vprint(1, f"   {COLOUR_REF} did not send a colour reference "
+                  f"(ZL{ref_zl} {x} {y}), asking again in {wait} s.")
+        if not _sleep_unless_stopped(wait):
+            return None
+
+
 def colour_reference(tile, til_x_left, til_y_top, zoomlevel):
     """COLOUR_REF's image of a texture's ground, or None. Its piece at
     zoomlevel - 4 (or at its max_zl, cropped) is kept on disk: a texture
@@ -4389,9 +4441,8 @@ def colour_reference(tile, til_x_left, til_y_top, zoomlevel):
         image = Image.open(path)
         image.load()
     except (OSError, ValueError):
-        (ok, image) = get_wmts_image(ref_zl, x, y, ref, texture_session(1),
-                                     fallback=False, max_down_sample=0)
-        if not ok:
+        image = _fetch_reference(ref_zl, x, y, ref)
+        if image is None:
             return None
         os.makedirs(file_dir, exist_ok=True)
         tmp = FNAMES.temp_path_for(path)
@@ -4415,7 +4466,8 @@ def colour_reference3(tile, til_x_left, til_y_top, zoomlevel, why):
             ref = colour_reference(tile, til_x_left + 16 * dx,
                                    til_y_top + 16 * dy, zoomlevel)
             if ref is None:
-                raise OSError(f"no {COLOUR_REF} colour reference ({why})")
+                raise ReferenceMissing(
+                    f"no {COLOUR_REF} colour reference ({why})")
             if ref3 is None:
                 n = ref.size[0]
                 ref3 = Image.new("RGB", (3 * n, 3 * n))
@@ -4424,14 +4476,147 @@ def colour_reference3(tile, til_x_left, til_y_top, zoomlevel, why):
     return ref3
 
 
+def _outdated(path):
+    """True during a rebuild (O4_REBUILD_SINCE) for a JPG made before it: its
+    tile is still to be built and fetches it again."""
+    import O4_Tile_Utils as TILE  # it imports this module
+    since = TILE._rebuild_since()
+    try:
+        return since is not None and os.path.getmtime(path) < since
+    except OSError:
+        return False
+
+
+def _near_path(tile, til_x_left, til_y_top, zoomlevel, provider):
+    """Where fetch_near_textures keeps its small copy of a texture. The name
+    holds the rules it was made by: older ones are not used."""
+    tag = hashlib.sha1(rules_tag().encode()).hexdigest()[:8]
+    return os.path.join(
+        FNAMES.jpeg_file_dir_from_attributes(tile.lat, tile.lon, zoomlevel,
+                                             provider),
+        "near_" + tag + "_" + FNAMES.jpeg_file_name_from_attributes(
+            til_x_left, til_y_top, zoomlevel, provider["code"]))
+
+
+def _neighbour_path(tile, til_x_left, til_y_top, zoomlevel, provider):
+    """The JPG on disk that shows texture (til_x_left, til_y_top) to its
+    neighbours' colour field, or None: this tile's own, that of a tile it
+    lies in (not one the rebuild makes again), or fetch_near_textures'."""
+    name = FNAMES.jpeg_file_name_from_attributes(til_x_left, til_y_top,
+                                                 zoomlevel, provider["code"])
+    own = os.path.join(FNAMES.jpeg_file_dir_from_attributes(
+        tile.lat, tile.lon, zoomlevel, provider), name)
+    if os.path.isfile(own):
+        return own
+    for (lat, lon) in texture_tiles(til_x_left, til_y_top, zoomlevel):
+        path = os.path.join(FNAMES.jpeg_file_dir_from_attributes(
+            lat, lon, zoomlevel, provider), name)
+        if os.path.isfile(path) and not _outdated(path):
+            return path
+    path = _near_path(tile, til_x_left, til_y_top, zoomlevel, provider)
+    return path if os.path.isfile(path) else None
+
+
+NEAR_PX = 512  # size of the copies kept: the colour field reads STAT_PX
+
+
+def near_textures_missing(tile, textures):
+    """[attributes] of the textures around tile's border textures (among
+    textures, attributes) that are not on disk (#285), of those in a tile
+    that has a build folder: one that is, or will be, built."""
+    custom = getattr(tile, "custom_build_dir", "")
+    built = {}
+    missing = set()
+    for (x0, y0, zl, code) in textures:
+        provider = providers_dict.get(code)
+        if provider is None or len(texture_tiles(x0, y0, zl)) < 2:
+            continue
+        for dy in (-16, 0, 16):
+            for dx in (-16, 0, 16):
+                (x, y) = (x0 + dx, y0 + dy)
+                if (x, y) == (x0, y0) or (x, y, zl, code) in missing:
+                    continue
+                here = texture_tiles(x, y, zl)
+                for t in here:
+                    if t not in built:
+                        built[t] = os.path.isdir(
+                            FNAMES.build_dir(t[0], t[1], custom))
+                if any(built[t] for t in here) and _neighbour_path(
+                        tile, x, y, zl, provider) is None:
+                    missing.add((x, y, zl, code))
+    return sorted(missing)
+
+
+def fetch_near_textures(tile, textures, workers=1):
+    """Fetches what near_textures_missing lists, as small copies (#285).
+
+    A texture over the tile's border is in both tiles, each with its own
+    copy. The colour field takes its 8 neighbours, and the tile built first
+    had none of the next one's: the two copies had other colours along the
+    border, up to 15 levels on the glaciers at 49 S. Both now see the same
+    neighbours whichever is built first. Kept apart (near_...), so that the
+    next tile makes its own choices (snow regions) for its textures. One
+    that cannot be had is left out, as before, with a NOTE."""
+    todo = near_textures_missing(tile, textures)
+    if not todo or UI.red_flag:
+        return 0
+    UI.vprint(1, f"-> Fetching {len(todo)} texture(s) beyond the tile's border"
+                 " for the colours along it.")
+    failed = []
+
+    def fetch(attrs):
+        if UI.red_flag:
+            return 0
+        (x, y, zl, code) = attrs
+        (lat, lon) = texture_tiles(x, y, zl)[0]
+        # its records must not mix with a tile's that is built
+        key = FNAMES.short_latlon(lat, lon) + " near"
+        path = _near_path(tile, x, y, zl, providers_dict[code])
+        full = FNAMES.temp_path_for(path)
+        try:
+            ok = download_jpeg_ortho(
+                os.path.dirname(full), os.path.basename(full), x, y, zl,
+                code, tile_coords=key)
+            if ok and os.path.basename(full) not in incomplete_imgs.get(
+                    key, ()):
+                with Image.open(full) as im:
+                    small = im.convert("RGB").resize(
+                        (NEAR_PX, NEAR_PX), Image.Resampling.BOX)
+                FNAMES.write_atomic(
+                    path, lambda f: small.save(f, "JPEG", quality=95))
+                return 1
+        except Exception as e:
+            UI.vprint(2, f"   {type(e).__name__}: {e}")
+        finally:
+            try:
+                os.remove(full)
+            except OSError:
+                pass
+        if not UI.red_flag:
+            failed.append(attrs)
+        return 0
+
+    with ThreadPoolExecutor(max(1, workers)) as pool:
+        done = sum(pool.map(fetch, todo))
+    for d in (downloaded_imgs, grey_pieces, snow_free_imgs, snow_free_pieces,
+              snow_seen, sharper_imgs, choice_fails, incomplete_imgs,
+              white_jpg_paths, no_data_imgs, coarse_imgs, fallback_imgs):
+        for key in [k for k in d if str(k).endswith(" near")]:
+            d.pop(key, None)
+    if failed:
+        UI.lvprint(1, f"   NOTE: {len(failed)} texture(s) beyond the border of"
+                      f" tile {FNAMES.short_latlon(tile.lat, tile.lon)} could"
+                      " not be fetched: the colours along it may differ a"
+                      " little from the next tile's.")
+    return done
+
+
 def _neighbour_images(tile, til_x_left, til_y_top, zoomlevel, provider_code):
-    """{(dx, dy): the 8 neighbour textures' cached JPGs, small, or None
-    where not on disk} for the colour field (#180). Step 3 converts once
-    all its downloads are done (O4_Tile_Utils), so inside a tile every
-    neighbour is there; past the tile's edge only if cached: in this
-    tile's folder, else in the folders of the tiles that texture lies in
-    (#265: a border texture was corrected with one set of neighbours in
-    one tile and another in the other, review 2026-12-23, main 10)."""
+    """{(dx, dy): the 8 neighbour textures' JPGs, small, or None where not on
+    disk} for the colour field (#180). Step 3 converts once all its
+    downloads are done (O4_Tile_Utils), so inside a tile every neighbour is
+    there; for those past the tile's edge see _neighbour_path (#265) and
+    fetch_near_textures (#285)."""
     provider = providers_dict.get(provider_code)
     out = {}
     for dy in (-1, 0, 1):
@@ -4441,24 +4626,16 @@ def _neighbour_images(tile, til_x_left, til_y_top, zoomlevel, provider_code):
             out[(dx, dy)] = None
             if provider is None:
                 continue
-            (x, y) = (til_x_left + 16 * dx, til_y_top + 16 * dy)
-            name = FNAMES.jpeg_file_name_from_attributes(x, y, zoomlevel,
-                                                         provider_code)
-            dirs = [FNAMES.jpeg_file_dir_from_attributes(
-                tile.lat, tile.lon, zoomlevel, provider)]
-            for (lat, lon) in texture_tiles(x, y, zoomlevel):
-                d = FNAMES.jpeg_file_dir_from_attributes(lat, lon,
-                                                         zoomlevel, provider)
-                if d not in dirs:
-                    dirs.append(d)
-            for d in dirs:
-                try:
-                    im = Image.open(os.path.join(d, name))
+            path = _neighbour_path(tile, til_x_left + 16 * dx,
+                                   til_y_top + 16 * dy, zoomlevel, provider)
+            if path is None:
+                continue
+            try:
+                with Image.open(path) as im:
                     im.draft("RGB", (CF.STAT_PX * 2, CF.STAT_PX * 2))
                     out[(dx, dy)] = im.convert("RGB")
-                    break
-                except (OSError, ValueError):
-                    pass
+            except (OSError, ValueError):
+                pass
     return out
 
 

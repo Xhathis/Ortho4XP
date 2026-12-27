@@ -170,6 +170,12 @@ def download_textures(
         IMG.snow_free_regions(tile, worker_count)
         if UI.red_flag:
             return 0
+    if IMG.colour_field and held:
+        # both tiles of a border colour its textures alike (#285)
+        IMG.fetch_near_textures(tile, [item[1:] for item in held],
+                                worker_count)
+        if UI.red_flag:
+            return 0
     for item in held or ():
         convert_queue.put(item)
     return 1
@@ -191,7 +197,8 @@ def _convert_task(tile, *attrs):
             f"({type(e).__name__}: {e}).",
         )
         UI.vprint(1, traceback.format_exc())
-        IMG.failed_conversions.append(name)
+        (IMG.missing_references if isinstance(e, IMG.ReferenceMissing)
+         else IMG.failed_conversions).append(name)
     return 1
 
 
@@ -324,6 +331,7 @@ def build_tile(tile, white_retry_follows=False):
     download_workers = max_download_slots
     failed_downloads = []
     IMG.failed_conversions.clear()
+    IMG.missing_references.clear()
     # This run's white-filled textures only: an entry left by an earlier
     # run (whose files were deleted then) must not fail this one.
     tile_coords = FNAMES.short_latlon(tile.lat, tile.lon)
@@ -442,6 +450,9 @@ def build_tile(tile, white_retry_follows=False):
         problems.append(
             f"{len(IMG.failed_conversions)} texture(s) not converted"
         )
+    if IMG.missing_references:
+        problems.append(f"{len(IMG.missing_references)} texture(s) without "
+                        f"their {IMG.COLOUR_REF} colour reference")
     white_imgs = IMG.incomplete_imgs.get(tile_coords, [])
     white_problem = (
         f"{len(white_imgs)} texture(s) partly white (imagery not obtained)"
@@ -485,7 +496,8 @@ def build_tile(tile, white_retry_follows=False):
         imagery_gave_up = not no_data and only_imagery_missing(
             dsf_result["ok"] or bool(preview_failed),
             IMG.failed_conversions,
-            failed_downloads or ([preview_failed] if preview_failed else []),
+            failed_downloads or IMG.missing_references
+            or ([preview_failed] if preview_failed else []),
             white_imgs,
         )
         UI.lvprint(

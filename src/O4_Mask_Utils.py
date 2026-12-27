@@ -1,5 +1,6 @@
 import ast
 import os
+import shutil
 import sys
 import threading
 import time
@@ -119,6 +120,16 @@ def needs_mask(tile, til_x_left, til_y_top, zl, *args):
 ################################################################################
 
 ################################################################################
+def rim_masks(tile):
+    """True if the blocks around the tile get a mask too (#286): the fade
+    into X-Plane's water colour (XP12 water in the DDS, #174) measures the
+    distance to the shore on the 3 x 3 blocks around a texture. A border
+    texture's outer blocks were missing in one tile, there in the next, and
+    a shore in them faded its water in one tile only."""
+    return (getattr(tile, "water_tech", None) == "XP12"
+            and bool(getattr(tile, "imprint_masks_to_dds", False)))
+
+
 def build_masks(tile, for_imagery=False):
     
     if UI.is_working:
@@ -168,6 +179,9 @@ def build_masks(tile, for_imagery=False):
     )
     if not os.path.exists(dest_dir):
         os.makedirs(dest_dir)
+    beyond_dir = os.path.join(dest_dir, FNAMES.MASKS_BEYOND)
+    shutil.rmtree(beyond_dir, ignore_errors=True)
+    rim = 16 if rim_masks(tile) and not for_imagery else 0
     
     # Select nearby meshes
     mesh_list = select_neighbor_meshes(tile)
@@ -213,8 +227,10 @@ def build_masks(tile, for_imagery=False):
             tile.lat + 1, tile.lon, tile.mask_zl)
         (til_x_max, til_y_max) = GEO.wgs84_to_orthogrid(
             tile.lat, tile.lon + 1, tile.mask_zl)
-        if (til_x < til_x_min or til_x > til_x_max or til_y < til_y_min or 
-            til_y > til_y_max):
+        beyond = (til_x < til_x_min or til_x > til_x_max or
+                  til_y < til_y_min or til_y > til_y_max)
+        if (til_x < til_x_min - rim or til_x > til_x_max + rim or
+                til_y < til_y_min - rim or til_y > til_y_max + rim):
             return 1
 
         pre_mask = build_water_pre_mask(til_x, til_y, mesh_list, dico_sea,
@@ -246,6 +262,13 @@ def build_masks(tile, for_imagery=False):
 
         if not (blured_mask.max() == 0 or blured_mask.min() == 255):
             mask_im = Image.fromarray(blured_mask)
+            if beyond:
+                os.makedirs(beyond_dir, exist_ok=True)
+                FNAMES.write_atomic(
+                    os.path.join(beyond_dir,
+                                 FNAMES.legacy_mask(til_x, til_y)),
+                    mask_im.save)
+                return 1
             # Atomic: step 3 reads the masks in a later run (#165).
             FNAMES.write_atomic(
                 os.path.join(dest_dir, FNAMES.legacy_mask(til_x, til_y)),
@@ -511,6 +534,9 @@ def record_water_tris(tile):
     ####################
     dico_sea = {}
     dico_inland = {}
+    # one block further for the masks beyond the border: a block's mask is
+    # drawn from its own triangles and those of the blocks around it
+    reach = 32 if rim_masks(tile) else 16
     ####################
     [til_x_min, til_y_min] = GEO.wgs84_to_orthogrid(
         tile.lat + 1, tile.lon, tile.mask_zl
@@ -583,10 +609,10 @@ def record_water_tris(tile):
                     bary_lat, bary_lon, tile.mask_zl
                 )
                 if (
-                    til_x < til_x_min - 16
-                    or til_x > til_x_max + 16
-                    or til_y < til_y_min - 16
-                    or til_y > til_y_max + 16
+                    til_x < til_x_min - reach
+                    or til_x > til_x_max + reach
+                    or til_y < til_y_min - reach
+                    or til_y > til_y_max + reach
                 ):
                     continue
                 (til_x2, til_y2) = GEO.wgs84_to_orthogrid(
@@ -707,10 +733,10 @@ def record_water_tris(tile):
                         bary_lat, bary_lon, tile.mask_zl
                     )
                     if (
-                        til_x < til_x_min - 16
-                        or til_x > til_x_max + 16
-                        or til_y < til_y_min - 16
-                        or til_y > til_y_max + 16
+                        til_x < til_x_min - reach
+                        or til_x > til_x_max + reach
+                        or til_y < til_y_min - reach
+                        or til_y > til_y_max + reach
                     ):
                         continue
                     (til_x2, til_y2) = GEO.wgs84_to_orthogrid(
