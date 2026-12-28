@@ -189,10 +189,36 @@ def test_retry_sees_the_swaps_of_earlier_runs(monkeypatch, tmp_path):
               encoding="utf-8") as f:
         json.dump({"version": 1, "rules": {}, "textures": {
             n[:-4]: {"snow_free": "A"} for n in names[:3]}}, f)
-    monkeypatch.setattr(IMG, "snow_seen", {"+64-018": {names[3]: {
-        "dir": str(tmp_path), "attrs": tex(3, 0), "now": 0.9}}})
+    monkeypatch.setattr(IMG, "downloaded_imgs", {"+64-018": {names[3]}})
+    (tmp_path / "textures").mkdir()
+    for n in names[:3]:
+        (tmp_path / "textures" / (n[:-4] + ".dds")).write_bytes(b"x")
+
+    def seen():
+        return {"+64-018": {names[3]: {
+            "dir": str(tmp_path), "attrs": tex(3, 0), "now": 0.9}}}
+
+    monkeypatch.setattr(IMG, "snow_seen", seen())
     assert IMG.snow_free_regions(tile, 1) == 1
     assert IMG.snow_free_imgs["+64-018"] == {names[3]: "A"}
+
+    # #291: names[2] was copied from a neighbour in this run and is the
+    # provider's own now: the old record's swap says nothing about it
+    monkeypatch.setattr(IMG, "snow_free_imgs", {"+64-018": {}})
+    monkeypatch.setattr(IMG, "downloaded_imgs",
+                        {"+64-018": {names[2], names[3]}})
+    monkeypatch.setattr(IMG, "shared_imgs",
+                        {"+64-018": {names[2]: ("+63-018", tex(2, 0))}})
+    monkeypatch.setattr(IMG, "snow_seen", seen())
+    assert IMG.snow_free_regions(tile, 1) == 0
+    assert IMG.snow_free_imgs["+64-018"] == {}
+
+    # nor about one deleted since and not used any more
+    monkeypatch.setattr(IMG, "downloaded_imgs", {"+64-018": {names[3]}})
+    monkeypatch.setattr(IMG, "shared_imgs", {})
+    (tmp_path / "textures" / (names[2][:-4] + ".dds")).unlink()
+    monkeypatch.setattr(IMG, "snow_seen", seen())
+    assert IMG.snow_free_regions(tile, 1) == 0
 
 
 def test_attrs_from_name():
