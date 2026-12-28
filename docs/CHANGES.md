@@ -126,6 +126,8 @@ Settings marked *opt-in* are off by default.
   the like) that does not come is asked for again for two minutes, and
   counts as missing imagery: a batch tries the tile again later instead
   of failing it (#288).
+- `snow_free_imagery` no longer takes pale roofs, sand or grey fields for
+  snow: towns lost good summer photos to older or leafless ones (#290).
 - `grey_placeholders` (*opt-in*): GO2's grey-white grain pieces over
   water (and on land where no snow falls), which it serves instead of a
   photo without an error, are taken from the `imagery_fallback`
