@@ -200,6 +200,18 @@ sharper_imgs = {}
 choice_fails = {}
 SNOW_MIN = 0.08
 SNOW_GAIN = 0.08
+# Snow lies in whole areas; a town's pale roofs and streets, sand between
+# shrubs and gravel are specks (#290). By its share of white pixels alone a
+# town passed for snow: Cape Town lost 94 textures to an older, browner
+# Arc@, and of 14 northern cities' ZL18 textures (2026-12-28) 44 of 109
+# would have gone, Munich's summer for a leafless winter in 9 of 9, not one
+# of them for snow. A texture must have SOLID_PIECES of its 16 x 16 pieces
+# at SOLID_WHITE white or more: that refuses 48 of 59 such swaps and keeps
+# 67 of 74 in the Alps, New Zealand and Patagonia (clouds pass as before).
+# Large pale concrete (Calgary's airport) still passes; neither its
+# brightness nor its rank in the alternative tells it from snow.
+SOLID_PIECES = 8
+SOLID_WHITE = 0.7
 # A texture with less snow than SNOW_MIN but this much or more, beside a
 # texture of its region taken whole, joins that region (#235): at ENRA
 # (+66+014, flown 2026-12-21) GO2's late spring capture with 6% snow
@@ -239,6 +251,12 @@ snow_free_imgs = {}
 # pass, the one with the least white in the block is taken (a cloud in
 # the first one's pieces read as "an odd snow patch", 2026-12-11).
 PIECE_SNOW_MIN = 0.1
+# White a block needs on average, its shade apart (#290): the shade test
+# alone also takes hazy fields, villages and grey ground, and such blocks
+# were swapped for another season's field in squares. In 219 swapped blocks
+# (Cape, New Zealand, Patagonia, +47+011) those under this were damage but
+# for a few, those over it snow or cloud.
+BLOCK_WHITE_MIN = 0.08
 PIECE_SNOW_GAIN = 0.25
 PIECE_SHADE_GAIN = 0.12  # winter_gain: snow in a forest's shade
 PIECE_SHADE_KEEP = 0.5
@@ -285,8 +303,8 @@ BLUE_PIECES_MIN = 40  # of 256
 BLUE_VEG_MAX = 0.02  # vegetation share in the blue pieces, at most
 # {tile coords: {file name: {"dir", "attrs", "now", "snowy", "blue",
 # "light"}}}: the textures downloaded in this run where snow is possible;
-# "snowy": own snow >= SNOW_MIN, "blue": winter blue (#204), "light": own
-# snow from SNOW_JOIN_MIN to SNOW_MIN (#235), "now": the snow share
+# "snowy": own snow >= SNOW_MIN in whole areas (#290), "blue": winter blue
+# (#204), "light": other snow from SNOW_JOIN_MIN on (#235), "now": its share
 # of the JPG written. The others are there for #205 (a higher level's
 # texture follows the one it lies in).
 snow_seen = {}
@@ -308,7 +326,7 @@ snow_region_lock = threading.Lock()
 # once (O4_Tile_Utils), so the first one's JPG is final when the second
 # looks. Raise IMAGERY_RULES with any change to what a JPG holds: older
 # JPGs are then not shared.
-IMAGERY_RULES = 236
+IMAGERY_RULES = 290
 # {tile coords: {file name: (neighbour coords, attrs)}}: this run's
 # textures taken from a neighbour; the snow regions count their choice but
 # never fetch them again.
@@ -2015,6 +2033,13 @@ def snow_share(image):
     return float(((mn > 170) & ((mx - mn) / numpy.maximum(mx, 1) < 0.15)).mean())
 
 
+def solid_white(image):
+    """True if image's white lies in whole areas, as snow or a cloud does,
+    not in specks like a town's roofs (#290, SOLID_PIECES)."""
+    white = piece_snow(image, px=32, kind="white")
+    return int((white >= SOLID_WHITE).sum()) >= SOLID_PIECES
+
+
 def less_snow(own_snow, alt_snow):
     """True if an alternative image is clearly less snowy than the own
     one (#178): own at SNOW_MIN or more, the alternative SNOW_GAIN lower.
@@ -2037,7 +2062,7 @@ def _snow_free_texture(tilbox, zoomlevel, provider, own_image, fails=None):
     if fails is None:
         fails = set()
     own_snow = snow_share(own_image)
-    if own_snow < SNOW_MIN:
+    if own_snow < SNOW_MIN or not solid_white(own_image):
         return None
     (x0, y0, x1, y1) = tilbox
     # every provider's preview first, the least white confirmed first: the
@@ -2880,6 +2905,8 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
     session = texture_session(4)
     try:
         for (block, ring) in snow_blocks(grid):
+            if numpy.mean([white_g[q] for q in block]) < BLOCK_WHITE_MIN:
+                continue
             # every provider's pieces first, the least white tried first:
             # the first good one could have a cloud or its own snow where
             # the next had clear ground (snow_share counts clouds too)
@@ -3537,6 +3564,9 @@ def download_jpeg_ortho(
         if (snow_free_imagery and success and not UI.red_flag
                 and snow_possible(tile_coords)):
             own_snow = snow_share(big_image)
+            # specks of white make no region (#290); beside one they join
+            # it as the light textures do
+            snowy = own_snow >= SNOW_MIN and solid_white(big_image)
             used = None
             # measured on the own capture, before any piece is swapped
             blue = (own_snow < SNOW_MIN and super_resol_factor == 1
@@ -3570,8 +3600,8 @@ def download_jpeg_ortho(
                               provider_code),
                     "now": (snow_share(big_image) if (alt or used)
                             else own_snow),
-                    "snowy": own_snow >= SNOW_MIN, "blue": blue,
-                    "light": SNOW_JOIN_MIN <= own_snow < SNOW_MIN}
+                    "snowy": snowy, "blue": blue,
+                    "light": own_snow >= SNOW_JOIN_MIN and not snowy}
         if (sharpest_imagery and success and not UI.red_flag
                 and file_name not in snow_free_imgs.get(tile_coords, {})):
             alt = _sharper_texture(
