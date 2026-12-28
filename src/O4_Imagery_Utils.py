@@ -326,7 +326,7 @@ snow_region_lock = threading.Lock()
 # once (O4_Tile_Utils), so the first one's JPG is final when the second
 # looks. Raise IMAGERY_RULES with any change to what a JPG holds: older
 # JPGs are then not shared.
-IMAGERY_RULES = 290
+IMAGERY_RULES = 291
 # {tile coords: {file name: (neighbour coords, attrs)}}: this run's
 # textures taken from a neighbour; the snow regions count their choice but
 # never fetch them again.
@@ -2422,6 +2422,17 @@ def record_swaps(tile):
     return out
 
 
+def _texture_on_disk(tile, name, attrs):
+    """True if the tile still has the texture of JPG `name`: its DDS, or
+    the JPG it is converted from."""
+    provider = providers_dict.get(attrs[3])
+    return (os.path.isfile(os.path.join(
+                tile.build_dir, "textures", os.path.splitext(name)[0] + ".dds"))
+            or (provider is not None and os.path.isfile(os.path.join(
+                FNAMES.jpeg_file_dir_from_attributes(
+                    tile.lat, tile.lon, attrs[2], provider), name))))
+
+
 def snow_free_regions(tile, workers=1):
     """Give each group of adjacent snowy textures of this run one provider
     (#203), and the textures of a higher zoom level the provider of the
@@ -2440,9 +2451,16 @@ def snow_free_regions(tile, workers=1):
     # #252: the swaps of earlier runs of this tile (a retry downloads only
     # the textures still missing) are fixed members too, as the record has
     # them; a retried texture joined no region before (review 2026-12-23
-    # step 3, S3)
+    # step 3, S3). Only while the texture they were noted for is there
+    # (#291): in a tile whose textures are all fetched again the record is
+    # the last build's. At -34+018 the five textures copied from -35+018
+    # (Google's own now, so not in swaps) still counted as swapped there,
+    # and six beside them in Cape Town became Arc@.
+    renewed = downloaded_imgs.get(tile_coords, set())
     earlier = {n: c for (n, c) in record_swaps(tile).items()
-               if n not in seen and n not in fixed and n not in swaps}
+               if n not in seen and n not in fixed and n not in swaps
+               and n not in renewed
+               and _texture_on_disk(tile, n, attrs_from_name(n))}
     if earlier:
         swaps = dict(swaps) | earlier
         for n in earlier:
