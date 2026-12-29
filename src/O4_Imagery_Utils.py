@@ -212,6 +212,20 @@ SNOW_GAIN = 0.08
 # brightness nor its rank in the alternative tells it from snow.
 SOLID_PIECES = 8
 SOLID_WHITE = 0.7
+# On flat land pale things lie in whole areas too (#292): concrete aprons,
+# gravel pits, harvested fields, sand, salt. Munich's airport and city
+# (+48+011, 71 textures) went to a brown leafless Arc@ through a few of
+# them, and 2,684 pieces of the fields around Milan to another season. All
+# 13 such swaps measured in six Alpine tiles lay where the height range is
+# under 1.6% of the texture's width, the snow on mountains from 2.4% on
+# (mostly over 10%). Below FLAT_RELIEF white is snow only if hardly any
+# green or brown ground shows (FLAT_GROUND_MAX): Greenland's coast and a
+# glacier's front had 4-5%, Munich's apron 11%, fields and steppe 14-78%.
+FLAT_RELIEF = 0.02
+FLAT_GROUND_MAX = 0.08
+# A block of snow pieces there needs this many pieces and this much white.
+FLAT_BLOCK_MIN = 8
+FLAT_BLOCK_WHITE = 0.5
 # A texture with less snow than SNOW_MIN but this much or more, beside a
 # texture of its region taken whole, joins that region (#235): at ENRA
 # (+66+014, flown 2026-12-21) GO2's late spring capture with 6% snow
@@ -326,7 +340,7 @@ snow_region_lock = threading.Lock()
 # once (O4_Tile_Utils), so the first one's JPG is final when the second
 # looks. Raise IMAGERY_RULES with any change to what a JPG holds: older
 # JPGs are then not shared.
-IMAGERY_RULES = 291
+IMAGERY_RULES = 292
 # {tile coords: {file name: (neighbour coords, attrs)}}: this run's
 # textures taken from a neighbour; the snow regions count their choice but
 # never fetch them again.
@@ -2040,6 +2054,26 @@ def solid_white(image):
     return int((white >= SOLID_WHITE).sum()) >= SOLID_PIECES
 
 
+def bare_ground(image):
+    """Share of image that is green or brown ground, on a 512 px copy
+    (#292): snow and ice hide it, a summer field, town or steppe shows it."""
+    a = numpy.asarray(image.convert("RGB").resize(
+        (512, 512), Image.Resampling.BOX), dtype=numpy.float32)
+    (r, g, b) = (a[..., 0], a[..., 1], a[..., 2])
+    (mx, mn) = (a.max(axis=2), a.min(axis=2))
+    white = (mn > 170) & ((mx - mn) / numpy.maximum(mx, 1) < 0.15)
+    green = (g >= r + 6) & (g >= b + 6) & (mx > 45)
+    brown = (r >= b + 18) & (mx > 70)
+    return float(((green | brown) & ~white).mean())
+
+
+def flat_land(tile_coords, til_x, til_y, zoomlevel):
+    """True if the texture lies on flat land by the step 3 mesh (#292);
+    False when that is not known."""
+    relief = CF.relief(tile_coords, til_x, til_y, zoomlevel)
+    return relief is not None and relief < FLAT_RELIEF
+
+
 def less_snow(own_snow, alt_snow):
     """True if an alternative image is clearly less snowy than the own
     one (#178): own at SNOW_MIN or more, the alternative SNOW_GAIN lower.
@@ -2899,11 +2933,12 @@ def _choice_piece(tilematrix, til_x, til_y, provider, http_session,
     return (ok, im)
 
 
-def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
+def _snow_free_pieces(big_image, tilbox, zoomlevel, provider, flat=False):
     """Replace the snow blocks of big_image (snow_blocks) by the pieces of
     the first imagery_fallback provider that has them all at this very
     level, with real detail and PIECE_SNOW_GAIN less snow, colour matched
-    by ring_field on the pieces around the block (#179). Returns
+    by ring_field on the pieces around the block (#179). flat: on flat
+    land, where a pale field or roof is no snow (#292). Returns
     {code: number of pieces pasted}."""
     (x0, y0, x1, y1) = tilbox
     (nx, ny) = (x1 - x0, y1 - y0)
@@ -2923,7 +2958,15 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider):
     session = texture_session(4)
     try:
         for (block, ring) in snow_blocks(grid):
-            if numpy.mean([white_g[q] for q in block]) < BLOCK_WHITE_MIN:
+            white = numpy.mean([white_g[q] for q in block])
+            if white < BLOCK_WHITE_MIN:
+                continue
+            if flat and (len(block) < FLAT_BLOCK_MIN
+                         or white < FLAT_BLOCK_WHITE
+                         or numpy.mean([bare_ground(big_image.crop(
+                             (c * size, r * size, (c + 1) * size,
+                              (r + 1) * size))) for (r, c) in block])
+                         > FLAT_GROUND_MAX):
                 continue
             # every provider's pieces first, the least white tried first:
             # the first good one could have a cloud or its own snow where
@@ -3584,13 +3627,19 @@ def download_jpeg_ortho(
             own_snow = snow_share(big_image)
             # specks of white make no region (#290); beside one they join
             # it as the light textures do
-            snowy = own_snow >= SNOW_MIN and solid_white(big_image)
+            flat = flat_land(tile_coords, til_x_left, til_y_top, zoomlevel)
+            # a flat texture that shows its ground has no snow to speak of:
+            # it is not swapped, makes no region and joins none (#292)
+            pale = flat and bare_ground(big_image) > FLAT_GROUND_MAX
+            snowy = (own_snow >= SNOW_MIN and not pale
+                     and solid_white(big_image))
             used = None
             # measured on the own capture, before any piece is swapped
             blue = (own_snow < SNOW_MIN and super_resol_factor == 1
                     and winter_blue(big_image))
-            alt = _snow_free_texture(tilbox_mod, zoomlevel + zoom_shift,
-                                     provider, big_image, fails)
+            alt = None if pale else _snow_free_texture(
+                tilbox_mod, zoomlevel + zoom_shift, provider, big_image,
+                fails)
             if alt:
                 # The whole texture is the other provider's now: what the
                 # own provider's pieces lacked no longer matters.
@@ -3605,7 +3654,7 @@ def download_jpeg_ortho(
                 try:
                     used = _snow_free_pieces(big_image, tilbox_mod,
                                              zoomlevel + zoom_shift,
-                                             provider)
+                                             provider, flat)
                 finally:
                     _choice_state.fails = None
                 if used:
@@ -3619,7 +3668,8 @@ def download_jpeg_ortho(
                     "now": (snow_share(big_image) if (alt or used)
                             else own_snow),
                     "snowy": snowy, "blue": blue,
-                    "light": own_snow >= SNOW_JOIN_MIN and not snowy}
+                    "light": (own_snow >= SNOW_JOIN_MIN and not snowy
+                              and not pale)}
         if (sharpest_imagery and success and not UI.red_flag
                 and file_name not in snow_free_imgs.get(tile_coords, {})):
             alt = _sharper_texture(

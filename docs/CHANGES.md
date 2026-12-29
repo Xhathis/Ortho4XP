@@ -130,6 +130,9 @@ Settings marked *opt-in* are off by default.
   snow: towns lost good summer photos to older or leafless ones (#290).
 - A tile whose textures are fetched again no longer lets the last build's
   record of swapped snow photos swap the textures beside them (#291).
+- `snow_free_imagery` looks at the terrain: on flat land pale fields,
+  aprons, gravel and sand no longer count as snow (Munich's airport and
+  city went to a leafless photo) (#292).
 - `grey_placeholders` (*opt-in*): GO2's grey-white grain pieces over
   water (and on land where no snow falls), which it serves instead of a
   photo without an error, are taken from the `imagery_fallback`
