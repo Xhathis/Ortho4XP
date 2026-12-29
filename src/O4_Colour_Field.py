@@ -238,6 +238,11 @@ border_water = {}
 all_water = {}
 # {tile: the highest mesh node (m)}: where snow is possible (#191)
 max_altitude = {}
+# {tile: (HEIGHT_CELLS, HEIGHT_CELLS) float32, the mean height (m) of the
+# mesh nodes in each cell, row 0 in the south, nan where it has none}: how
+# much relief a texture has (#292)
+heights = {}
+HEIGHT_CELLS = 500
 
 
 def set_inland_water(key, node_coords, tri_idx, tri_types):
@@ -251,6 +256,53 @@ def set_inland_water(key, node_coords, tri_idx, tri_types):
                                  axis=-1).astype(numpy.float32)
     if len(nc) >= 5:
         max_altitude[key] = float(nc[2::5].max())
+        heights[key] = _height_grid(key, nc)
+
+
+def _height_grid(key, nc):
+    n = HEIGHT_CELLS
+    try:
+        (lat, lon) = (int(key[:3]), int(key[3:]))
+    except ValueError:
+        return None
+    col = numpy.clip(((nc[0::5] - lon) * n).astype(numpy.int64), 0, n - 1)
+    row = numpy.clip(((nc[1::5] - lat) * n).astype(numpy.int64), 0, n - 1)
+    cell = row * n + col
+    count = numpy.bincount(cell, minlength=n * n)
+    total = numpy.bincount(cell, weights=nc[2::5], minlength=n * n)
+    grid = numpy.full(n * n, numpy.nan, dtype=numpy.float32)
+    grid[count > 0] = total[count > 0] / count[count > 0]
+    return grid.reshape(n, n)
+
+
+def relief(key, til_x_left, til_y_top, zoomlevel, span=16):
+    """Height range (5th to 95th percentile of the mesh's cells) of the span
+    x span tiles from (til_x_left, til_y_top), as a share of their width;
+    None when the mesh is not known or has too little of it there (#292)."""
+    grid = heights.get(key)
+    if grid is None:
+        return None
+    (n, tiles) = (HEIGHT_CELLS, 2.0 ** zoomlevel)
+    (lat, lon) = (int(key[:3]), int(key[3:]))
+
+    def lat_of(y):
+        return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / tiles))))
+
+    def cells(a, b):
+        return (max(0, math.floor(a * n)), min(n, math.ceil(b * n)))
+    (r0, r1) = cells(lat_of(til_y_top + span) - lat, lat_of(til_y_top) - lat)
+    (c0, c1) = cells(til_x_left / tiles * 360 - 180 - lon,
+                     (til_x_left + span) / tiles * 360 - 180 - lon)
+    if r0 >= r1 or c0 >= c1:
+        return None
+    h = grid[r0:r1, c0:c1]
+    h = h[~numpy.isnan(h)]
+    if h.size < 8:
+        return None
+    width = (40075016.7 / tiles * span
+             * math.cos(math.radians(lat_of(til_y_top + span / 2))))
+    (low, high) = numpy.percentile(h, (5, 95))
+    return float(high - low) / width
 
 
 def set_border_water(lat, lon, polygons):

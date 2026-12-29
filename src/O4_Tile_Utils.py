@@ -355,6 +355,7 @@ def build_tile(tile, white_retry_follows=False):
     CF.border_water.pop(tile_coords, None)
     CF.all_water.pop(tile_coords, None)
     CF.max_altitude.pop(tile_coords, None)
+    CF.heights.pop(tile_coords, None)
     dsf_result = {"ok": 0, "preview_failed": None}
 
     def _build_dsf():
@@ -434,6 +435,7 @@ def build_tile(tile, white_retry_follows=False):
     CF.border_water.pop(tile_coords, None)
     CF.all_water.pop(tile_coords, None)
     CF.max_altitude.pop(tile_coords, None)
+    CF.heights.pop(tile_coords, None)
     # Only activate a complete tile: a DSF that references missing textures
     # looks like a successful build but shows holes in X-Plane. Leaving it
     # inactive makes the tile count as failed (CLI exit 1, batch summary);
