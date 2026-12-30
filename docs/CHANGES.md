@@ -119,6 +119,9 @@ Settings marked *opt-in* are off by default.
 - `colour_field` colours a texture on a tile border alike in both tiles:
   the photos around it that belong to the next tile are fetched, as small
   copies, when that tile has not been built yet (#285).
+- `colour_field` also evens out pale photos of sand and forest, which stayed
+  as light squares: more of the brightness is corrected, and only bright
+  ground without colour (snow, ice, cloud) is left alone (#294).
 - `sea_seams` and the shore fade look at the sea and the shore on both
   sides of a tile border, so the two tiles' water meets without faint
   steps (#286).

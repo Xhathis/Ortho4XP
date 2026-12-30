@@ -27,9 +27,12 @@ Choices, each from what went wrong without it (+66+014, 2026-12-11):
   the own image's clouds made grey haze on summer ground;
 - lightness at LIGHT_SHARE and smoother (LIGHT_SIGMA): the own image's
   cloud shadows were lifted into haze at full share; colour (a, b) is
-  taken whole, it is what the cast is;
-- bright pixels keep their colour (PROTECT_L): snow turned cream where the
-  ground's shift toward yellow was applied to it;
+  taken whole, it is what the cast is. Half the lightness (until #294)
+  left pale captures as squares in Papua's forest and Dubai's desert;
+- bright pixels without colour of their own keep it (PROTECT_L,
+  PROTECT_C): snow turned cream where the ground's shift toward yellow was
+  applied to it. Bright sand is not snow: protected too, a pale capture
+  stayed a square among darker dunes (Dubai, 2026-12-30, #294);
 - blocks that differ by more than a tint are left out (CONTENT_C,
   CONTENT_L): Storglomvatnet's shore turned orange where GO2 has water and
   Sentinel-2 the reservoir's dry bank (b +37 on the water).
@@ -43,8 +46,8 @@ BLOCKS = 16  # blocks per texture side (a ZL16 texture: ~250 m at 66 N)
 STAT_PX = 256  # the size both images are compared at
 WORK_PX = 1024  # the size the correction is worked out at per pixel
 COLOUR_SIGMA = 0.7  # blocks
-LIGHT_SIGMA = 1.5  # blocks
-LIGHT_SHARE = 0.5
+LIGHT_SIGMA = 1.0  # blocks
+LIGHT_SHARE = 0.8
 WHITE_L = 72.0  # a block this light with chroma below WHITE_C is snow,
 WHITE_C = 12.0  # ice or cloud: no colour to compare
 # a block whose difference is larger is other ground, not another tint
@@ -54,6 +57,8 @@ CONTENT_C = 25.0
 CONTENT_L = 35.0
 PROTECT_L = 92.0  # pixels this light keep their colour; full correction
 PROTECT_RANGE = 25.0  # at PROTECT_L - PROTECT_RANGE and darker
+PROTECT_C = (12.0, 20.0)  # chroma: snow, ice and cloud to the first, ground
+# of its own colour from the second (corrected however light it is)
 
 _M = numpy.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722],
                   [0.0193, 0.1192, 0.9505]], dtype=numpy.float32)
@@ -208,7 +213,11 @@ def apply(image, reference, neighbours=None):
         image.resize((work_px, work_px), Image.Resampling.BOX),
         dtype=numpy.float32)
     work = to_lab(work_rgb)
-    keep = numpy.clip((PROTECT_L - work[..., 0]) / PROTECT_RANGE, 0, 1)
+    chroma = numpy.hypot(work[..., 1], work[..., 2])
+    keep = numpy.maximum(
+        numpy.clip((PROTECT_L - work[..., 0]) / PROTECT_RANGE, 0, 1),
+        numpy.clip((chroma - PROTECT_C[0]) / (PROTECT_C[1] - PROTECT_C[0]),
+                   0, 1))
     delta = from_lab(work + up * keep[..., None]) - work_rgb
     out = numpy.asarray(image, dtype=numpy.float32)
     for k in range(3):
