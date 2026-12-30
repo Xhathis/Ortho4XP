@@ -308,14 +308,16 @@ def with_depth(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
 
 
 def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
-                       image=None, xp=None):
+                       image=None, xp=None, ref3=None):
     """w (n x n fade weights, or None) where the sea is shallow enough to
     show its bottom also keeps the photo's colour (#187): the smaller of
     the two weights; None if both are None. Shallow by ETOPO or by the
     photo (image, with X-Plane's colours xp on the n x n grid), where the
     photo's colour is a clear water's (O4_Sea_Depth). Returns (weights,
     the colours to fade toward: xp, but the clear photo's around on
-    shallows whose own photo is not clear, DEPTH.shallow_colours)."""
+    shallows whose own photo is not clear, DEPTH.shallow_colours). With
+    ref3 (the colour reference around the texture) it decides, and the
+    colours to fade toward are its own on shallows (#293)."""
     if not DEPTH.sea_depth_fade:
         return (w, xp)
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
@@ -326,6 +328,12 @@ def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
         small = numpy.asarray(image.convert("RGB").resize(
             (n, n), Image.Resampling.BOX), dtype=numpy.float32)
         m_cell = _metres_per_cell(til_x, til_y, zoomlevel, n)
+        if ref3 is not None:
+            (keep, ref) = DEPTH.reference_weights(ref3, numpy.asarray(xp), d,
+                                                  m_cell)
+            s = 1 - keep * DEPTH.photo_agrees(small, ref, m_cell)
+            xp = keep[..., None] * ref + (1 - keep[..., None]) * xp
+            return (s if w is None else numpy.minimum(w, s), xp)
         (lighter, clear) = DEPTH.photo_weights(small, xp, m_cell)
         if not DEPTH.photo_trusted_at(float(numpy.mean(lat))):
             # ETOPO alone says shallow there; the clear-water test stays
@@ -351,6 +359,44 @@ class PreviewError(OSError):
     """A sea preview's request failed (#250): imagery that did not come,
     so a batch retries the tile later like a texture that failed, not a
     broken DSF that stops the chunk (review 2026-12-23 part 1, R3)."""
+
+
+def reference_decides(til_x, til_y, zoomlevel):
+    """True if the colour reference, not the texture's own photo, says
+    where the sea is shallow there (#293)."""
+    import O4_Imagery_Utils as IMG
+    lat = GEO.gtile_to_wgs84(til_x + 8, til_y + 8, zoomlevel)[0]
+    return bool(DEPTH.sea_depth_fade and IMG.colour_field
+                and DEPTH.photo_trusted_at(lat))
+
+
+def _seen_beyond(s, w, n):
+    """True if the weights s keep the photo's colour in PREVIEW_SHARE of the
+    n x n cells the shore fade w (or None) leaves out."""
+    if w is not None:
+        w = numpy.asarray(Image.fromarray(numpy.round(w * 255).astype(
+            numpy.uint8)).resize((n, n)), numpy.float32) / 255
+        s = numpy.where(w < FADE_SEEN, 1.0, s)  # the shore fade's own
+    return bool((s < 0.5).mean() >= PREVIEW_SHARE)
+
+
+def _reference_shallow(tile, til_x, til_y, zoomlevel, w):
+    """_preview_shallow by the colour reference (#293)."""
+    import O4_Imagery_Utils as IMG
+    n = 256
+    try:
+        ref3 = IMG.colour_reference3(tile, til_x, til_y, zoomlevel,
+                                     "sea_depth_fade")
+    except IMG.ReferenceMissing as e:
+        raise PreviewError(str(e)) from e
+    (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
+    xp = map_colours(water_map(tile.lat, tile.lon), tile.lat, tile.lon,
+                     lat, lon)
+    (keep, _) = DEPTH.reference_weights(
+        ref3, numpy.asarray(xp), DEPTH.depth_weights(tile.lat, tile.lon, lat,
+                                                     lon),
+        _metres_per_cell(til_x, til_y, zoomlevel, n))
+    return _seen_beyond(1 - keep, w, n)
 
 
 def _preview_shallow(tile, til_x, til_y, zoomlevel, provider_code, w):
@@ -383,12 +429,7 @@ def _preview_shallow(tile, til_x, til_y, zoomlevel, provider_code, w):
     xp = map_colours(wmap, tile.lat, tile.lon, lat, lon)
     (lighter, clear) = DEPTH.photo_weights(
         rgb, xp, _metres_per_cell(til_x, til_y, zoomlevel, n))
-    s = DEPTH.shallow_weights(None, lighter, clear)
-    if w is not None:
-        w = numpy.asarray(Image.fromarray(numpy.round(w * 255).astype(
-            numpy.uint8)).resize((n, n)), numpy.float32) / 255
-        s = numpy.where(w < FADE_SEEN, 1.0, s)  # the shore fade's own
-    return bool((s < 0.5).mean() >= PREVIEW_SHARE)
+    return _seen_beyond(DEPTH.shallow_weights(None, lighter, clear), w, n)
 
 
 def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
@@ -415,8 +456,11 @@ def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
             and DEPTH.photo_trusted_at(float(numpy.mean(lat)))):
         depth = DEPTH.depths(tile.lat, tile.lon, lat[::8], lon[::8])
         if depth is None or float(depth.min()) < PREVIEW_MAX_DEPTH:
-            shallow = _preview_shallow(tile, til_x, til_y, zoomlevel,
-                                       args[0] if args else None, w)
+            if reference_decides(til_x, til_y, zoomlevel):
+                shallow = _reference_shallow(tile, til_x, til_y, zoomlevel, w)
+            else:
+                shallow = _preview_shallow(tile, til_x, til_y, zoomlevel,
+                                           args[0] if args else None, w)
     if not shallow and (w is None or not ((w > 0) & (w < FADE_SEEN)).any()):
         return None
     size = max(1, 4096 // 2 ** (zoomlevel - tile.mask_zl))
@@ -424,11 +468,12 @@ def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
 
 
 def blend_water_colour(image, mask, tile_lat, tile_lon, til_x, til_y,
-                       zoomlevel, srcs=None, fade=None):
+                       zoomlevel, srcs=None, fade=None, ref3=None):
     """image (RGB, square) with its colour under the water faded into
     X-Plane's own water colour away from the shore (#173). mask: the
     texture's alpha mask (L, any size, 255 land, 0 water). fade: the
     weights from shore_fade, if any (#174); else they come from mask.
+    ref3: the colour reference around the texture, if it decides (#293).
     Returns image unchanged if X-Plane's maps are not found."""
     wmap = water_map(tile_lat, tile_lon, srcs)
     if wmap is None:
@@ -446,7 +491,7 @@ def blend_water_colour(image, mask, tile_lat, tile_lon, til_x, til_y,
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
     xp = map_colours(wmap, tile_lat, tile_lon, lat, lon)
     (w, xp) = with_depth_colours(w, tile_lat, tile_lon, til_x, til_y,
-                                 zoomlevel, n, image, xp)
+                                 zoomlevel, n, image, xp, ref3)
     if w is None or not w.any():
         return image
     # Both at full size: the colours and the fade vary over tens of metres

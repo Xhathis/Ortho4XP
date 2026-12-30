@@ -39,6 +39,17 @@ says where the sea is shallow (good surveys in Norway and Iceland), still
 where the photo's colour is a clear water's: ETOPO's 460 m cells count a
 narrow fjord as land, and without that test the whole fjord kept its
 photo.
+
+With colour_field on, the reference decides instead of the photo within
+PHOTO_LAT (reference_weights, #293). Every photo was judged on its own
+colour, and photos of one bank differ by their capture: at Eleuthera
+(+25-077) a green photo among blue ones kept its colour along its edges
+and faded inside, a square frame in the sea; in Abaco's lagoon a bank
+ended in a straight line at its texture's edge. The reference (cloudless
+Sentinel-2) is one image across textures: where it shows clear shallow
+water the sea takes its colour, elsewhere X-Plane's, and the photo keeps
+its detail there only where it has the reference's colour (photo_agrees):
+clouds, haze, grey pieces and captures of another tint give way to it.
 """
 import math
 import os
@@ -83,6 +94,16 @@ FILL_SHARE = 0.2
 # halo around the island; the strip is luma 196, saturation 0.06.
 FILL_L = (140.0, 170.0)
 FILL_SAT = (0.12, 0.2)
+REF_COLOUR_M = 40.0  # the reference's colour smoothed over this: its
+# 10-36 m pixels and JPEG blocks
+REF_SIGMA_M = 60.0  # and, on top, for the decision where it is shallow
+# Water nearly black in the reference (luma: not kept at the first, fully at
+# the second) is deep, whatever ETOPO says: the lagoon of Male's atoll (8 m
+# by ETOPO, 40-60 m in truth) is 12-23, the seagrass banks south of Nassau
+# 25-50. Not compared with X-Plane's colour: that left the banks in patches.
+REF_DARK_L = (20.0, 27.0)
+AGREE_LAB = (6.0, 15.0)  # the photo's distance from the reference (CIE Lab,
+AGREE_SIGMA_M = 100.0    # over this): its own detail is kept / is not
 LUMA = numpy.array([0.299, 0.587, 0.114], numpy.float32)
 PHOTO_LAT = 40.0  # the photo test only for tiles nearer the equator
 PX_PER_DEG = 240
@@ -313,6 +334,42 @@ def shallow_weights(depth_w, lighter, clear):
     a clear water's colour."""
     keep = lighter if depth_w is None else numpy.maximum(lighter, 1 - depth_w)
     return (1 - keep * clear).astype(numpy.float32)
+
+
+def reference_weights(ref3, xp, depth_w, metres_per_px):
+    """(keep, colour) on the n x n grid of xp: where the sea shows its
+    bottom by the reference (0..1) and the reference's colour there. ref3:
+    the reference of the texture and its 8 neighbours (PIL, 3 x 3), so the
+    smoothing goes on across the texture's edge and both sides agree."""
+    from PIL import Image
+    n = xp.shape[0]
+    m = min(n, int(math.ceil(3 * (REF_COLOUR_M + REF_SIGMA_M)
+                             / metres_per_px)) + 2)
+    box = (n - m, n - m, 2 * n + m, 2 * n + m)
+    ref = numpy.asarray(ref3.convert("RGB").resize(
+        (3 * n, 3 * n), Image.Resampling.BICUBIC).crop(box), numpy.float32)
+    ref = _gauss(ref, REF_COLOUR_M / metres_per_px)
+    wide = _gauss(ref, REF_SIGMA_M / metres_per_px)
+    around = numpy.pad(numpy.asarray(xp, numpy.float32),
+                       ((m, m), (m, m), (0, 0)), mode="edge")
+    (lighter, clear) = photo_weights(wide, around, metres_per_px)
+    inner = (slice(m, m + n), slice(m, m + n))
+    keep = lighter[inner]
+    if depth_w is not None:
+        bright = _smooth(((wide @ LUMA)[inner] - REF_DARK_L[0])
+                         / (REF_DARK_L[1] - REF_DARK_L[0]))
+        keep = numpy.maximum(keep, (1 - depth_w) * bright)
+    return ((keep * clear[inner]).astype(numpy.float32), ref[inner])
+
+
+def photo_agrees(rgb, ref, metres_per_px):
+    """(n, n) in 0..1: how far the photo has the reference's colour."""
+    import O4_Colour_Field as CF
+    sigma = AGREE_SIGMA_M / metres_per_px
+    d = CF.to_lab(_gauss(rgb, sigma)) - CF.to_lab(_gauss(ref, sigma))
+    d = numpy.sqrt((d * d).sum(axis=-1))
+    return (1 - _smooth((d - AGREE_LAB[0]) / (AGREE_LAB[1] - AGREE_LAB[0]))
+            ).astype(numpy.float32)
 
 
 def depth_weights(tile_lat, tile_lon, lat, lon):
