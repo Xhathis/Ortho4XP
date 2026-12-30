@@ -77,6 +77,15 @@ def test_bright_pixels_keep_their_colour():
                      - own[210:250, 210:250]).max() <= 2
 
 
+def test_a_pale_capture_of_sand_is_no_square_among_darker_ones():
+    """#294: bright sand was protected like snow, and only half of the
+    lightness was corrected (Dubai)."""
+    ref = ground((190, 130, 85), size=256, amp=0)
+    light = [block_lab(CF.apply(ground(c, amp=5), ref))[..., 0].mean()
+             for c in ((240, 178, 140), (185, 125, 80))]
+    assert abs(light[0] - light[1]) < 5  # 19 apart before the correction
+
+
 def test_nothing_to_compare():
     assert CF.apply(ground((250, 250, 250), amp=2),
                     ground((95, 105, 80), size=256, amp=0)) is None
