@@ -182,7 +182,7 @@ cfg_app_vars = {
         "module": "DEPTH",
         "type": bool,
         "default": False,
-        "hint": "XP12 water: the photo's colour under the sea is also kept where the sea is shallow (and within 300 m of the shore, as without it): sand banks, reefs and sills keep their colour. Shallow by NOAA ETOPO 2022 (under 10 m, faded by 30 m; read once per tile, a few hundred kB) or by the photo itself (its water lighter than X-Plane's deep colour), in both cases only where the photo's colour is a clear water's (turquoise to green; not grey placeholders, haze or clouds). Offshore textures where ETOPO has less than 500 m are judged on a small preview first. Applied in step 3.",
+        "hint": "XP12 water: the photo's colour under the sea is also kept where the sea is shallow (and within 300 m of the shore, as without it): sand banks, reefs and sills keep their colour. Shallow by NOAA ETOPO 2022 (under 10 m, faded by 30 m; read once per tile, a few hundred kB) or by the photo itself (its water lighter than X-Plane's deep colour), in both cases only where the photo's colour is a clear water's (turquoise to green; not grey placeholders, haze or clouds). Offshore textures where ETOPO has less than 500 m are judged on a small preview first. With colour_field also on, within 40 degrees of the equator, its cloudless reference decides instead of each photo: shallow sea takes the reference's colour, and the photo its detail where the two agree. Applied in step 3.",
     },
     "sea_bathymetry": {
         "module": "SEAF",

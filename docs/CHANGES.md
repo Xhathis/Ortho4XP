@@ -149,7 +149,10 @@ Settings marked *opt-in* are off by default.
   textured and plain water meet without patches (#173), across texture
   borders (#174).
 - `sea_depth_fade` (*opt-in*): the photo's colour stays over shallow sea
-  (#187, #193).
+  (#187, #193). With `colour_field` also on, the cloudless Sentinel-2
+  reference decides where that is within 40 degrees of the equator, not
+  each photo: no more square patches where photos of one bank differ, and
+  clouds and grey pieces over shallows give way to it (#293).
 - `sea_bathymetry` (*opt-in*): the DSF's sea floor raster takes the
   measured depth (EMODnet in European and Arctic seas, NOAA ETOPO 2022
   elsewhere) instead of the Global Scenery's 50 m ramp, and the waves are

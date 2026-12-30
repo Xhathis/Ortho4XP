@@ -4775,9 +4775,13 @@ def _imprint_mask(tile, big_image, mask_im, til_x_left, til_y_top,
         # on across the texture's edge (#174)
         fade = XPW.shore_fade(tile, til_x_left, til_y_top, zoomlevel,
                               min(XPW.GRID, big_image.size[0]))
+        ref3 = None
+        if XPW.reference_decides(til_x_left, til_y_top, zoomlevel):
+            ref3 = colour_reference3(tile, til_x_left, til_y_top, zoomlevel,
+                                     "sea_depth_fade")
         big_image = XPW.blend_water_colour(
             big_image.convert("RGB"), mask_im, tile.lat, tile.lon,
-            til_x_left, til_y_top, zoomlevel, fade=fade)
+            til_x_left, til_y_top, zoomlevel, fade=fade, ref3=ref3)
     big_image.putalpha(mask_im.resize((4096, 4096), Image.Resampling.BICUBIC))
     return big_image
 
