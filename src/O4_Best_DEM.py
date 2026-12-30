@@ -173,15 +173,25 @@ def _read_mrdem(lat, lon, bounds, nx, ny, view, session):
 
 def _nhm_chunk(b, px, session):
     """One WCS answer as a GeoTIFF's bytes (retried: the service answers
-    504 at times, for minutes). px: the size, or (width, height)."""
+    504 at times, for minutes). px: the size, or (width, height). None
+    where the service has nothing: a box wholly outside its area is refused
+    ("parameter BBOX is invalid"), one partly inside is answered. Taken for
+    an outage, +60+004, +57+008..012, +71+024..028 and their neighbours
+    never got a terrain (#295)."""
     (w, h) = px if isinstance(px, tuple) else (px, px)
     url = NHM_WCS.format(*b, w, h)
     last = None
+    refused = 0
     for attempt in range(NHM_TRIES):
         try:
             r = session.get(url, timeout=300)
             if r.status_code == 200 and r.content[:2] in (b"II", b"MM"):
                 return r.content
+            if r.status_code == 200 and b"BBOX is invalid" in r.content:
+                refused += 1
+                if refused == 2:  # not a slip of the service
+                    return None
+                continue
             last = "HTTP {} {}".format(r.status_code, r.content[:60])
         except requests.RequestException as e:
             last = e
@@ -223,7 +233,7 @@ def _read_kartverket(lat, lon, bounds, nx, ny, view, session):
                       bounds[3] - (j + 0.5) / ny * (bounds[3] - bounds[1]))
             data = _nhm_chunk((x - 0.002, y - 0.001, x + 0.002, y + 0.001),
                               8, session)
-            if _tif_max(data) > 1:
+            if data is not None and _tif_max(data) > 1:
                 hit = True
                 break
         if not hit:
@@ -233,8 +243,12 @@ def _read_kartverket(lat, lon, bounds, nx, ny, view, session):
         files = []
         for (i, j, b, px) in nhm_pieces(lat, lon):
             f = os.path.join(tmp, "{}_{}.tif".format(i, j))
-            with open(f, "wb") as out:
-                out.write(_nhm_chunk(b, px, session))
+            data = _nhm_chunk(b, px, session)
+            if data is None:
+                _zero_tif(f, b, px)  # as the service answers beside it
+            else:
+                with open(f, "wb") as out:
+                    out.write(data)
             files.append(f)
         vrt = gdal.BuildVRT("", files)
         a = _warp(vrt, bounds, nx, ny, "average")
@@ -250,6 +264,20 @@ def _read_kartverket(lat, lon, bounds, nx, ny, view, session):
     land = numpy.nan_to_num(view) > SEA_MAX + 2
     a[land] = a_land[land]
     return a
+
+
+def _zero_tif(path, b, px):
+    """A piece of 0 m, like the service's answer outside Norway."""
+    from osgeo import osr
+    (w, h) = px
+    ds = gdal.GetDriverByName("GTiff").Create(path, w, h, 1,
+                                              gdal.GDT_Float32)
+    ds.SetGeoTransform((b[0], (b[2] - b[0]) / w, 0,
+                        b[3], 0, -(b[3] - b[1]) / h))
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(4326)
+    ds.SetProjection(srs.ExportToWkt())
+    ds = None
 
 
 def _tif_max(data):

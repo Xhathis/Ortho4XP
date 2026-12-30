@@ -2,6 +2,7 @@
 ArcticDEM, then Viewfinder, each filling only the gaps of those before
 it, with the step between them faded into the gap."""
 import os
+import types
 
 import numpy
 from osgeo import gdal, osr
@@ -338,6 +339,42 @@ def test_nhm_chunk_gives_up_without_a_last_wait(monkeypatch):
     with pytest.raises(RuntimeError, match="HTTP 504"):
         BEST._nhm_chunk((6, 61, 6.125, 61.125), 8, s)
     assert s.calls == BEST.NHM_TRIES and len(waits) == BEST.NHM_TRIES - 1
+
+
+REFUSED = (b'<ServiceException code="InvalidParameterValue"> parameter BBOX '
+           b'is invalid </ServiceException>')
+
+
+def test_nhm_chunk_outside_the_service_is_no_outage(monkeypatch):
+    # +60+004's south-west piece, refused each time (2026-12-30)
+    waits = []
+    monkeypatch.setattr(BEST.time, "sleep", waits.append)
+
+    class S:
+        calls = 0
+
+        def get(self, url, timeout=None):
+            self.calls += 1
+            return types.SimpleNamespace(status_code=200, content=REFUSED)
+    s = S()
+    assert BEST._nhm_chunk((4, 60, 4.125, 60.125), 8, s) is None
+    assert s.calls == 2 and not waits
+
+
+def test_kartverket_piece_outside_the_service_is_sea_or_no_data(monkeypatch):
+    def chunk(b, px, session):
+        if b[0] < LON + 0.1 and b[1] < LAT + 0.1 and px != 8:
+            return None
+        return _tif_bytes(numpy.full(_shape(px), 400.0), b)
+    monkeypatch.setattr(BEST, "_nhm_chunk", chunk)
+    monkeypatch.setattr(BEST, "NHM_PX", 16)
+    view = numpy.full((N, N), 300.0, numpy.float32)
+    view[-5:, :5] = 0.0  # sea in the corner
+    a = BEST._read_kartverket(LAT, LON, (LON, LAT, LON + 1, LAT + 1),
+                              N, N, view, None)
+    assert a[50, 50] == pytest.approx(400)
+    assert a[-2, 2] == 0          # sea there
+    assert numpy.isnan(a[-8, 8])  # land: the next source's
 
 
 # --- #237: neighbours share their edge samples ------------------------------

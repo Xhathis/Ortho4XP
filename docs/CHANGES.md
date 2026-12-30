@@ -129,6 +129,8 @@ Settings marked *opt-in* are off by default.
   the like) that does not come is asked for again for two minutes, and
   counts as missing imagery: a batch tries the tile again later instead
   of failing it (#288).
+- `custom_dem` Best: tiles with a corner outside Kartverket's area (the west
+  coast at 60 N, the North Cape) and their neighbours no longer fail (#295).
 - `snow_free_imagery` no longer takes pale roofs, sand or grey fields for
   snow: towns lost good summer photos to older or leafless ones (#290).
 - A tile whose textures are fetched again no longer lets the last build's
