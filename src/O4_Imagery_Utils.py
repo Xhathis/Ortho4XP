@@ -4832,7 +4832,8 @@ def _imprint_mask(tile, big_image, mask_im, til_x_left, til_y_top,
         fade = XPW.shore_fade(tile, til_x_left, til_y_top, zoomlevel,
                               min(XPW.GRID, big_image.size[0]))
         ref3 = None
-        if XPW.reference_decides(til_x_left, til_y_top, zoomlevel):
+        (north, _) = GEO.gtile_to_wgs84(til_x_left, til_y_top, zoomlevel)
+        if XPW.DEPTH.sea_depth_fade and colour_field and north < NORTH_END[1]:
             ref3 = colour_reference3(tile, til_x_left, til_y_top, zoomlevel,
                                      "sea_depth_fade")
         big_image = XPW.blend_water_colour(

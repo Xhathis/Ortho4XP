@@ -316,8 +316,11 @@ def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
     photo's colour is a clear water's (O4_Sea_Depth). Returns (weights,
     the colours to fade toward: xp, but the clear photo's around on
     shallows whose own photo is not clear, DEPTH.shallow_colours). With
-    ref3 (the colour reference around the texture) it decides, and the
-    colours to fade toward are its own on shallows (#293)."""
+    ref3 (the colour reference around the texture) it decides within
+    PHOTO_LAT, and the colours to fade toward are its own on shallows (#293);
+    beyond it the photo keeps its colour only where it has the reference's:
+    clear water's test takes brown for clear too, and brown and black pieces
+    of photos stayed as dark straight lines in Cook Inlet (#299)."""
     if not DEPTH.sea_depth_fade:
         return (w, xp)
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
@@ -331,6 +334,8 @@ def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
         if ref3 is not None:
             (keep, ref) = DEPTH.reference_weights(ref3, numpy.asarray(xp), d,
                                                   m_cell)
+        if ref3 is not None and DEPTH.photo_trusted_at(
+                GEO.gtile_to_wgs84(til_x + 8, til_y + 8, zoomlevel)[0]):
             s = 1 - keep * DEPTH.photo_agrees(small, ref, m_cell)
             xp = keep[..., None] * ref + (1 - keep[..., None]) * xp
             return (s if w is None else numpy.minimum(w, s), xp)
@@ -338,6 +343,9 @@ def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
         if not DEPTH.photo_trusted_at(float(numpy.mean(lat))):
             # ETOPO alone says shallow there; the clear-water test stays
             lighter = numpy.zeros_like(lighter)
+            clear = clear * DEPTH.not_mud(small, m_cell)
+            if ref3 is not None:
+                clear = clear * DEPTH.photo_agrees(small, ref, m_cell)
         s = DEPTH.shallow_weights(d, lighter, clear)
         xp = DEPTH.shallow_colours(small, xp, d, lighter, clear, m_cell)
     if s is None:
@@ -473,7 +481,7 @@ def blend_water_colour(image, mask, tile_lat, tile_lon, til_x, til_y,
     X-Plane's own water colour away from the shore (#173). mask: the
     texture's alpha mask (L, any size, 255 land, 0 water). fade: the
     weights from shore_fade, if any (#174); else they come from mask.
-    ref3: the colour reference around the texture, if it decides (#293).
+    ref3: the colour reference around the texture, if any (#293, #299).
     Returns image unchanged if X-Plane's maps are not found."""
     wmap = water_map(tile_lat, tile_lon, srcs)
     if wmap is None:

@@ -50,6 +50,9 @@ Sentinel-2) is one image across textures: where it shows clear shallow
 water the sea takes its colour, elsewhere X-Plane's, and the photo keeps
 its detail there only where it has the reference's colour (photo_agrees):
 clouds, haze, grey pieces and captures of another tint give way to it.
+
+Beyond PHOTO_LAT ETOPO still says where it is shallow, and the photo stays
+only where it has the reference's colour and is no mud (not_mud, #299).
 """
 import math
 import os
@@ -106,6 +109,9 @@ AGREE_LAB = (6.0, 15.0)  # the photo's distance from the reference (CIE Lab,
 AGREE_SIGMA_M = 100.0    # over this): its own detail is kept / is not
 LUMA = numpy.array([0.299, 0.587, 0.114], numpy.float32)
 PHOTO_LAT = 40.0  # the photo test only for tiles nearer the equator
+BROWN_DARK = (80.0, 110.0)  # beyond it brown water (red not below green, over
+BROWN_G_R = 6.0  # this much) this dark (luma) is mud or a photo's fault, not
+# a clear shallow; tidal flats are lighter
 PX_PER_DEG = 240
 MARGIN_DEG = 0.25  # textures and their fade reach beyond the tile's edge
 
@@ -269,6 +275,21 @@ def photo_weights(rgb, xp, metres_per_px):
              * _smooth((col[..., 1] - col[..., 2] - GREEN_BLUE[0])
                        / (GREEN_BLUE[1] - GREEN_BLUE[0])))
     return (lighter.astype(numpy.float32), clear.astype(numpy.float32))
+
+
+def not_mud(rgb, metres_per_px):
+    """(n, n) in 0..1: 0 where the photo's water is dark and brown, or
+    nearly black. Its saturation and its green over blue pass photo_weights' clear water: the
+    silt of Cook Inlet and the brown and black pieces of its photos (#299)."""
+    col = _blur(numpy.asarray(rgb, numpy.float32),
+                COLOUR_SIGMA_M / metres_per_px)
+    brown = _smooth((col[..., 0] - col[..., 1]) / BROWN_G_R + 1)
+    dark = 1 - _smooth((col @ LUMA - BROWN_DARK[0])
+                       / (BROWN_DARK[1] - BROWN_DARK[0]))
+    # nearly black: deep, or no photo (as in the reference, REF_DARK_L)
+    black = 1 - _smooth((col @ LUMA - REF_DARK_L[0])
+                        / (REF_DARK_L[1] - REF_DARK_L[0]))
+    return ((1 - brown * dark) * (1 - black)).astype(numpy.float32)
 
 
 def _gauss(a, sigma_px):
