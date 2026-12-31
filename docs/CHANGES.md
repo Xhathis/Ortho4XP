@@ -167,7 +167,7 @@ Settings marked *opt-in* are off by default.
   water colour (#299).
 - Pale desert photos take the colour of the desert around them instead of
   passing for snow, and a winter capture in part of a photo of flat land is
-  replaced again (#300). Lakes over `max_area` above the sea take the
+  replaced again (#300), a late spring one with its drifts too (#303). Lakes over `max_area` above the sea take the
   cloudless reference's colour whole; their surface height had been read as
   a depth of a few metres (#301). Beyond 40 degrees latitude shallow sea keeps
   its photo only where the reference is light there too: no more dark

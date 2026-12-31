@@ -106,6 +106,42 @@ def test_download(alts, ground, tmp_path, monkeypatch,
         assert seen["snowy"]
 
 
+@pytest.mark.parametrize("reference, code", [
+    ((60, 50, 35), "A"),        # dark ground: the white is snow
+    ((190, 185, 175), None),    # bright there too: concrete, fields
+    (None, None),               # no reference: as before, but noted
+])
+def test_drifts(alts, ground, tmp_path, monkeypatch, reference, code):
+    (images, asked) = alts
+    im = textured(GROUND)
+    n = im.size[0]
+    for k in range(0, n, n // 8):  # stripes: no piece is full of snow
+        im.paste((245, 247, 250), (k, 0, k + n // 40, n))
+    assert IMG.winter_pieces(im).sum() == 0
+    images["T"] = (im, 1, 0)
+    images["A"] = (textured(GROUND, seed=2, noise=30), 1, 0)
+    monkeypatch.setattr(IMG, "snow_free_imagery", True)
+    monkeypatch.setattr(IMG, "snow_free_imgs", {})
+    monkeypatch.setattr(IMG, "snow_seen", {})
+    monkeypatch.setattr(IMG, "_snow_free_pieces", lambda *a, **k: {})
+    monkeypatch.setattr(
+        IMG, "colour_reference", lambda *a: None if reference is None
+        else Image.new("RGB", (256, 256), reference))
+    ground(0)
+    (x, y) = texture_at(48.5, 11.5, 16)
+    d = tmp_path / "+40+010" / KEY / "GO2_16"
+    assert IMG.download_jpeg_ortho(str(d), "x.jpg", x, y, 16, "T")
+    assert IMG.snow_free_imgs.get(KEY, {}).get("x.jpg") == code
+
+
+def test_no_reference_is_noted(monkeypatch):
+    monkeypatch.setitem(IMG.providers_dict, IMG.COLOUR_REF, {})
+    monkeypatch.setattr(IMG, "colour_reference", lambda *a: None)
+    fails = set()
+    assert not IMG._snow_drifts(textured(GROUND), KEY, 0, 0, 16, fails)
+    assert fails == {"snow_free"}
+
+
 @pytest.mark.parametrize("flat, side, piece, taken", [
     (False, 1, SNOW, True),
     (True, 1, SNOW, False),              # a roof or a field

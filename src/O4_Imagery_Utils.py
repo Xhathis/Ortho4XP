@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from math import ceil, floor, gcd, log, pi, tan
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
@@ -231,6 +232,15 @@ FLAT_GROUND_MAX = 0.08
 # textures 40 to 180. Then the ground beside it says nothing.
 WINTER_WHITE = 225
 WINTER_PIECES = 8
+# A late spring capture's drifts are stripes that fill no piece (#303: the
+# same highland, squares of white stripes beside bare summer land). Roofs,
+# concrete and pale fields are bright in the cloudless colour reference too,
+# the ground under a drift is dark there. White over DRIFT_GROUND or darker:
+# 4 to 13% of such textures, at most 2.8% of 3,700 textures of 11 tiles
+# with cities, fields and deserts.
+DRIFT_WHITE = 215
+DRIFT_GROUND = 90
+DRIFTS_MIN = 0.04
 # A block of snow pieces there needs this many pieces and this much white.
 FLAT_BLOCK_MIN = 8
 FLAT_BLOCK_WHITE = 0.5
@@ -348,7 +358,7 @@ snow_region_lock = threading.Lock()
 # once (O4_Tile_Utils), so the first one's JPG is final when the second
 # looks. Raise IMAGERY_RULES with any change to what a JPG holds: older
 # JPGs are then not shared.
-IMAGERY_RULES = 300
+IMAGERY_RULES = 303
 # {tile coords: {file name: (neighbour coords, attrs)}}: this run's
 # textures taken from a neighbour; the snow regions count their choice but
 # never fetch them again.
@@ -2095,6 +2105,34 @@ def winter_pieces(image):
     return white.reshape(16, 32, 16, 32).mean(axis=(1, 3)) >= 0.9
 
 
+def drift_share(image, reference):
+    """Share of image that is white where the colour reference shows dark
+    ground: snow (or a cloud), no roof or field (#303)."""
+    a = numpy.asarray(image.convert("RGB").resize(
+        (512, 512), Image.Resampling.BOX), dtype=numpy.float32)
+    ground = numpy.asarray(reference.convert("RGB").resize(
+        (512, 512), Image.Resampling.BILINEAR)).max(axis=2)
+    (mx, mn) = (a.max(axis=2), a.min(axis=2))
+    return float(((mn > DRIFT_WHITE) & (mx - mn < 0.1 * mx)
+                  & (ground < DRIFT_GROUND)).mean())
+
+
+def _snow_drifts(image, tile_coords, til_x, til_y, zoomlevel, fails):
+    """True if image has a late capture's snow drifts (#303, drift_share).
+    Without the reference False, noted in fails."""
+    try:
+        tile = SimpleNamespace(lat=int(tile_coords[:3]),
+                               lon=int(tile_coords[3:]))
+    except ValueError:
+        return False
+    reference = colour_reference(tile, til_x, til_y, zoomlevel)
+    if reference is None:
+        if COLOUR_REF in providers_dict and not UI.red_flag:
+            fails.add("snow_free")
+        return False
+    return drift_share(image, reference) >= DRIFTS_MIN
+
+
 def flat_land(tile_coords, til_x, til_y, zoomlevel):
     """True if the texture lies on flat land by the step 3 mesh (#292);
     False when that is not known."""
@@ -2112,7 +2150,8 @@ def less_snow(own_snow, alt_snow):
     return own_snow >= SNOW_MIN and own_snow - alt_snow >= SNOW_GAIN
 
 
-def _snow_free_texture(tilbox, zoomlevel, provider, own_image, fails=None):
+def _snow_free_texture(tilbox, zoomlevel, provider, own_image, fails=None,
+                       drifts=False):
     """(code, image) of the same texture from an imagery_fallback provider
     with clearly less snow than own_image, or None (#178).
 
@@ -2120,11 +2159,12 @@ def _snow_free_texture(tilbox, zoomlevel, provider, own_image, fails=None):
     candidates cheaply; the whole texture must then confirm it at the
     asked level: no lower level enlarged (report.down_sample 0) and real
     detail (mean, ENLARGED_DETAIL or more). fails (a set) gets
-    "snow_free" when a candidate's download failed (#241)."""
+    "snow_free" when a candidate's download failed (#241). drifts: the
+    colour reference tells its white for snow, solid or not (#303)."""
     if fails is None:
         fails = set()
     own_snow = snow_share(own_image)
-    if own_snow < SNOW_MIN or not solid_white(own_image):
+    if own_snow < SNOW_MIN or not (drifts or solid_white(own_image)):
         return None
     (x0, y0, x1, y1) = tilbox
     # every provider's preview first, the least white confirmed first: the
@@ -3662,18 +3702,22 @@ def download_jpeg_ortho(
             flat = flat_land(tile_coords, til_x_left, til_y_top, zoomlevel)
             # a flat texture that shows its ground has no snow to speak of:
             # it is not swapped, makes no region and joins none (#292)
-            # unless part of it is a winter capture (#300)
+            # unless part of it is a winter capture (#300, #303)
             pale = (flat and bare_ground(big_image) > FLAT_GROUND_MAX
                     and winter_pieces(big_image).sum() < WINTER_PIECES)
-            snowy = (own_snow >= SNOW_MIN and not pale
-                     and solid_white(big_image))
+            solid = solid_white(big_image)
+            drifts = (own_snow >= SNOW_MIN and (pale or not solid)
+                      and _snow_drifts(big_image, tile_coords, til_x_left,
+                                       til_y_top, zoomlevel, fails))
+            pale = pale and not drifts
+            snowy = own_snow >= SNOW_MIN and not pale and (solid or drifts)
             used = None
             # measured on the own capture, before any piece is swapped
             blue = (own_snow < SNOW_MIN and super_resol_factor == 1
                     and winter_blue(big_image))
             alt = None if pale else _snow_free_texture(
                 tilbox_mod, zoomlevel + zoom_shift, provider, big_image,
-                fails)
+                fails, drifts)
             if alt:
                 # The whole texture is the other provider's now: what the
                 # own provider's pieces lacked no longer matters.
