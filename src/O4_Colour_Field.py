@@ -60,6 +60,16 @@ PROTECT_RANGE = 25.0  # at PROTECT_L - PROTECT_RANGE and darker
 PROTECT_C = (12.0, 20.0)  # chroma: snow, ice and cloud to the first, ground
 # of its own colour from the second (corrected however light it is)
 
+# Pale desert is white by WHITE_L and WHITE_C too: around Luxor the pale
+# captures stayed lilac and white squares among the ochre ones (2026-12-31,
+# #300). Where the reference shows light ground with a colour of its own
+# (lightness and chroma: not at the first, wholly at the second) nothing is
+# taken for snow, and a pale capture may differ from it by SAND_C.
+SAND_L = (52.0, 60.0)
+SAND_C_REF = (14.0, 20.0)
+SAND_C = 45.0
+SAND_WHITE_L = (92.0, 98.0)  # a cloud there still keeps its white
+
 # An ice cap is one white in the reference and a patchwork of tints in the
 # photos: green, red, purple, grey squares at Ilulissat, brown and lilac
 # columns at Narsarsuaq (2026-12-31, #297). Its blocks are brought to one
@@ -144,6 +154,16 @@ def _white(b):
     return (b[..., 0] > WHITE_L) & (numpy.hypot(b[..., 1], b[..., 2]) < WHITE_C)
 
 
+def sand(br):
+    """How far (0..1) the reference's blocks (Lab) are light ground with a
+    colour of its own: desert, dunes, bare fields (#300)."""
+    chroma = numpy.hypot(br[..., 1], br[..., 2])
+    return (numpy.clip((br[..., 0] - SAND_L[0]) / (SAND_L[1] - SAND_L[0]),
+                       0, 1)
+            * numpy.clip((chroma - SAND_C_REF[0])
+                         / (SAND_C_REF[1] - SAND_C_REF[0]), 0, 1))
+
+
 def correction(own_lab, ref_lab):
     """(BLOCKS, BLOCKS, 3) Lab correction for own from ref (both square
     Lab images of the same ground); None if no block can be compared (all
@@ -158,13 +178,16 @@ def correction_blocks(bo, br):
     known = numpy.isfinite(bo).all(axis=-1)
     diff = numpy.where(known[..., None], br - bo, 0)
     bo = numpy.where(known[..., None], bo, 0)
-    weight = (known & ~_white(bo) & ~_white(br)
-              & (numpy.hypot(diff[..., 1], diff[..., 2]) <= CONTENT_C)
+    pale = sand(br) >= 0.5
+    weight = (known & (~_white(bo) | pale) & ~_white(br)
+              & (numpy.hypot(diff[..., 1], diff[..., 2])
+                 <= numpy.where(pale, SAND_C, CONTENT_C))
               & (numpy.abs(diff[..., 0]) <= CONTENT_L)).astype(numpy.float32)
     if not weight.any():
         return None
     out = numpy.stack([
-        _fill(diff[..., 0], weight, LIGHT_SIGMA) * LIGHT_SHARE,
+        _fill(diff[..., 0], weight, LIGHT_SIGMA)
+        * (LIGHT_SHARE + (1 - LIGHT_SHARE) * sand(br)),
         _fill(diff[..., 1], weight, COLOUR_SIGMA),
         _fill(diff[..., 2], weight, COLOUR_SIGMA)], axis=-1)
     return out
@@ -230,6 +253,7 @@ def apply(image, reference, neighbours=None, ice=False, share=(1, 1)):
             return None
         up = numpy.stack([_enlarge(corr[..., k], work_px) for k in range(3)],
                          axis=-1)
+        desert = _enlarge(sand(block_medians(ref)), work_px)
     else:
         n = BLOCKS
         bo = numpy.full((3 * n, 3 * n, 3), numpy.nan, numpy.float32)
@@ -260,6 +284,7 @@ def apply(image, reference, neighbours=None, ice=False, share=(1, 1)):
                             (n + 2) * b)[b:-b, b:-b]
 
         up = numpy.stack([per_pixel(corr[..., k]) for k in range(3)], axis=-1)
+        desert = per_pixel(sand(br))
     work_rgb = numpy.asarray(
         image.resize((work_px, work_px), Image.Resampling.BOX),
         dtype=numpy.float32)
@@ -269,6 +294,9 @@ def apply(image, reference, neighbours=None, ice=False, share=(1, 1)):
         numpy.clip((PROTECT_L - work[..., 0]) / PROTECT_RANGE, 0, 1),
         numpy.clip((chroma - PROTECT_C[0]) / (PROTECT_C[1] - PROTECT_C[0]),
                    0, 1))
+    keep = numpy.maximum(keep, desert.clip(0, 1) * numpy.clip(
+        (SAND_WHITE_L[1] - work[..., 0]) / (SAND_WHITE_L[1] - SAND_WHITE_L[0]),
+        0, 1))
     if levelled is not None:
         (gain, strength, ice_l) = levelled
         strength = per_pixel(strength).clip(0, 1)
@@ -318,6 +346,11 @@ max_altitude = {}
 # much relief a texture has (#292)
 heights = {}
 HEIGHT_CELLS = 500
+# {tile: ((N, 3, 2) lon, lat of the water triangles drawn like the sea, which
+# lakes over max_area are too, (N,) bool: LAKE_LEVEL_M or more off sea level)}
+# of the tiles that have such a lake (#301)
+big_lakes = {}
+LAKE_LEVEL_M = 5.0
 
 
 def set_inland_water(key, node_coords, tri_idx, tri_types):
@@ -329,6 +362,12 @@ def set_inland_water(key, node_coords, tri_idx, tri_types):
     idx = numpy.asarray(tri_idx).reshape(-1, 3)[numpy.asarray(tri_types) > 0]
     all_water[key] = numpy.stack([nc[5 * idx], nc[5 * idx + 1]],
                                  axis=-1).astype(numpy.float32)
+    idx = numpy.asarray(tri_idx).reshape(-1, 3)[numpy.asarray(tri_types) > 1]
+    big_lakes.pop(key, None)
+    high = numpy.abs(nc[5 * idx + 2]).min(axis=1) >= LAKE_LEVEL_M
+    if high.any():
+        big_lakes[key] = (numpy.stack([nc[5 * idx], nc[5 * idx + 1]],
+                                      axis=-1), high)
     if len(nc) >= 5:
         max_altitude[key] = float(nc[2::5].max())
         heights[key] = _height_grid(key, nc)

@@ -223,6 +223,14 @@ SOLID_WHITE = 0.7
 # glacier's front had 4-5%, Munich's apron 11%, fields and steppe 14-78%.
 FLAT_RELIEF = 0.02
 FLAT_GROUND_MAX = 0.08
+# But a summer photo with a winter capture in part of it shows ground too
+# (#300: the highland north of Vatnajokull, white squares of 4 km in brown
+# land). Overexposed snow fills whole pieces with WINTER_WHITE or more in all
+# channels: of 2,900 textures of cities, fields and deserts (Munich, Milan,
+# Holland, Cape Town, Dubai, Luxor...) none has WINTER_PIECES of them, such
+# textures 40 to 180. Then the ground beside it says nothing.
+WINTER_WHITE = 225
+WINTER_PIECES = 8
 # A block of snow pieces there needs this many pieces and this much white.
 FLAT_BLOCK_MIN = 8
 FLAT_BLOCK_WHITE = 0.5
@@ -340,7 +348,7 @@ snow_region_lock = threading.Lock()
 # once (O4_Tile_Utils), so the first one's JPG is final when the second
 # looks. Raise IMAGERY_RULES with any change to what a JPG holds: older
 # JPGs are then not shared.
-IMAGERY_RULES = 292
+IMAGERY_RULES = 300
 # {tile coords: {file name: (neighbour coords, attrs)}}: this run's
 # textures taken from a neighbour; the snow regions count their choice but
 # never fetch them again.
@@ -2077,6 +2085,16 @@ def bare_ground(image):
     return float(((green | brown) & ~white).mean())
 
 
+def winter_pieces(image):
+    """16 x 16 bool: the pieces of image that overexposed snow fills (#300,
+    WINTER_WHITE)."""
+    a = numpy.asarray(image.convert("RGB").resize(
+        (512, 512), Image.Resampling.BOX), dtype=numpy.float32)
+    (mx, mn) = (a.max(axis=2), a.min(axis=2))
+    white = (mn > WINTER_WHITE) & ((mx - mn) / mx.clip(1) < 0.12)
+    return white.reshape(16, 32, 16, 32).mean(axis=(1, 3)) >= 0.9
+
+
 def flat_land(tile_coords, til_x, til_y, zoomlevel):
     """True if the texture lies on flat land by the step 3 mesh (#292);
     False when that is not known."""
@@ -2960,6 +2978,7 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider, flat=False):
     white_g = piece_snow(big_image, pieces=nx, kind="white")
     shade_g = piece_snow(big_image, pieces=nx, kind="shade")
     grid = white_g + shade_g
+    winter = winter_pieces(big_image) if nx == 16 and zoomlevel <= 16 else None
     used = {}
     alts = _alt_providers(provider, zoomlevel, (x0 + x1) / 2, (y0 + y1) / 2,
                           size)
@@ -2971,7 +2990,10 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider, flat=False):
             white = numpy.mean([white_g[q] for q in block])
             if white < BLOCK_WHITE_MIN:
                 continue
-            if flat and (len(block) < FLAT_BLOCK_MIN
+            # a piece of ZL16 or below (300 m) that white is no roof (#300)
+            if flat and not (winter is not None and white >= FLAT_BLOCK_WHITE
+                             and any(winter[q] for q in block)) and (
+                         len(block) < FLAT_BLOCK_MIN
                          or white < FLAT_BLOCK_WHITE
                          or numpy.mean([bare_ground(big_image.crop(
                              (c * size, r * size, (c + 1) * size,
@@ -3640,7 +3662,9 @@ def download_jpeg_ortho(
             flat = flat_land(tile_coords, til_x_left, til_y_top, zoomlevel)
             # a flat texture that shows its ground has no snow to speak of:
             # it is not swapped, makes no region and joins none (#292)
-            pale = flat and bare_ground(big_image) > FLAT_GROUND_MAX
+            # unless part of it is a winter capture (#300)
+            pale = (flat and bare_ground(big_image) > FLAT_GROUND_MAX
+                    and winter_pieces(big_image).sum() < WINTER_PIECES)
             snowy = (own_snow >= SNOW_MIN and not pale
                      and solid_white(big_image))
             used = None
@@ -4838,7 +4862,10 @@ def _imprint_mask(tile, big_image, mask_im, til_x_left, til_y_top,
                                      "sea_depth_fade")
         big_image = XPW.blend_water_colour(
             big_image.convert("RGB"), mask_im, tile.lat, tile.lon,
-            til_x_left, til_y_top, zoomlevel, fade=fade, ref3=ref3)
+            til_x_left, til_y_top, zoomlevel, fade=fade, ref3=ref3,
+            water3=(XPW._water3(tile, til_x_left, til_y_top, zoomlevel)
+                    if XPW.big_lake(tile.lat, tile.lon, til_x_left, til_y_top,
+                                    zoomlevel) else None))
     big_image.putalpha(mask_im.resize((4096, 4096), Image.Resampling.BICUBIC))
     return big_image
 

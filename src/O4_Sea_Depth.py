@@ -52,7 +52,10 @@ its detail there only where it has the reference's colour (photo_agrees):
 clouds, haze, grey pieces and captures of another tint give way to it.
 
 Beyond PHOTO_LAT ETOPO still says where it is shallow, and the photo stays
-only where it has the reference's colour and is no mud (not_mud, #299).
+only where it has the reference's colour and is no mud (not_mud, #299), and
+where the reference is lighter than X-Plane's deep water too (#302): over the
+North Sea it is clouded and grey, and lent the photos dark blotches and the
+edge of a satellite's swath.
 """
 import math
 import os
@@ -357,11 +360,12 @@ def shallow_weights(depth_w, lighter, clear):
     return (1 - keep * clear).astype(numpy.float32)
 
 
-def reference_weights(ref3, xp, depth_w, metres_per_px):
+def reference_weights(ref3, xp, depth_w, metres_per_px, seen_only=False):
     """(keep, colour) on the n x n grid of xp: where the sea shows its
     bottom by the reference (0..1) and the reference's colour there. ref3:
     the reference of the texture and its 8 neighbours (PIL, 3 x 3), so the
-    smoothing goes on across the texture's edge and both sides agree."""
+    smoothing goes on across the texture's edge and both sides agree.
+    seen_only: what ETOPO calls shallow does not count by itself."""
     from PIL import Image
     n = xp.shape[0]
     m = min(n, int(math.ceil(3 * (REF_COLOUR_M + REF_SIGMA_M)
@@ -376,7 +380,7 @@ def reference_weights(ref3, xp, depth_w, metres_per_px):
     (lighter, clear) = photo_weights(wide, around, metres_per_px)
     inner = (slice(m, m + n), slice(m, m + n))
     keep = lighter[inner]
-    if depth_w is not None:
+    if depth_w is not None and not seen_only:
         bright = _smooth(((wide @ LUMA)[inner] - REF_DARK_L[0])
                          / (REF_DARK_L[1] - REF_DARK_L[0]))
         keep = numpy.maximum(keep, (1 - depth_w) * bright)

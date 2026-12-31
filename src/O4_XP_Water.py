@@ -32,6 +32,7 @@ import numpy
 import skfmm
 from PIL import Image
 
+import O4_Colour_Field as CF
 import O4_File_Names as FNAMES
 import O4_Geo_Utils as GEO
 import O4_Overlay_Utils as OVL
@@ -301,6 +302,73 @@ def shore_fade(tile, til_x, til_y, zoomlevel, n=GRID):
         (n, n), Image.Resampling.BILINEAR), dtype=numpy.float32)
 
 
+def big_lake(tile_lat, tile_lon, til_x, til_y, zoomlevel):
+    """True if the texture's water drawn like the sea is a lake above (or
+    below) the sea by the step 3 mesh (#301). ETOPO holds the height of its
+    surface there, 3,810 m on Titicaca: no depth, though it reads as very
+    shallow, and the lake kept its photos in blotches."""
+    known = CF.big_lakes.get(FNAMES.short_latlon(tile_lat, tile_lon))
+    if known is None:
+        return False
+    (tris, high) = known
+    (px, py) = CF._raster_px(tris, til_x, til_y, zoomlevel, 1)
+    here = ((px.max(1) > 0) & (px.min(1) < 16)
+            & (py.max(1) > 0) & (py.min(1) < 16))
+    # by area: the shore's nodes under a sea cliff can lie high too
+    area = numpy.abs((px[:, 1] - px[:, 0]) * (py[:, 2] - py[:, 0])
+                     - (px[:, 2] - px[:, 0]) * (py[:, 1] - py[:, 0])) * here
+    return bool(area[high].sum() > 0.5 * area.sum())
+
+
+def _water3(tile, til_x, til_y, zoomlevel, n=768):
+    """(n, n) float32, 1 on the water drawn like the sea in the 3 x 3
+    textures around (til_x, til_y), from step 2.5's masks; all water where
+    it has none."""
+    mask_zl = getattr(tile, "mask_zl", None)
+    if mask_zl is None or zoomlevel < mask_zl:
+        return numpy.ones((n, n), numpy.float32)
+    factor = 2 ** (zoomlevel - mask_zl)
+    m_til_x = (int(til_x / factor) // 16) * 16
+    m_til_y = (int(til_y / factor) // 16) * 16
+    mosaic = _mosaic(tile, m_til_x, m_til_y)
+    if mosaic is None:
+        return numpy.ones((n, n), numpy.float32)
+    side = max(1, BLOCK // factor)
+    x0 = BLOCK + int((til_x - factor * m_til_x) / 16) * side
+    y0 = BLOCK + int((til_y - factor * m_til_y) / 16) * side
+    sub = mosaic[y0 - side:y0 + 2 * side, x0 - side:x0 + 2 * side]
+    return numpy.asarray(Image.fromarray(
+        (sub < SHORE_MASK).astype(numpy.float32)).resize(
+        (n, n), Image.Resampling.BILINEAR), numpy.float32)
+
+
+def lake_colours(water3, ref3, tile_lat, tile_lon, til_x, til_y, zoomlevel,
+                 xp):
+    """The colour (n, n, 3) of a big lake's water: the cloudless reference's,
+    as lake_fade's for the smaller ones (#301); xp where it has none. Past
+    the tile's border, where no neighbour has a mesh, the masks call land
+    water: only what is as dark as the lake counts there."""
+    n = numpy.asarray(xp).shape[0]
+    k = water3.shape[0]
+    (i0, i1, j0, j1) = CF.tile_box(k, tile_lat, tile_lon, til_x - 16,
+                                   til_y - 16, zoomlevel, 48)
+    light = CF.to_lab(numpy.asarray(ref3.convert("RGB").resize((k, k))))[..., 0]
+    own = numpy.zeros(water3.shape, bool)
+    own[j0:max(j0, j1), i0:max(i0, i1)] = True
+    lake = own & (water3 > 0.5)
+    if lake.any():
+        water3 = numpy.where(own | (light < numpy.median(light[lake])
+                                    + LAKE_LIGHTER), water3, 0
+                             ).astype(numpy.float32)
+    m_px = _metres_per_cell(til_x, til_y, zoomlevel, 4096)
+    (colour, known) = CF.water_colour(ref3, water3, m_px)
+    grow = lambda a: numpy.asarray(Image.fromarray(numpy.ascontiguousarray(
+        a.astype(numpy.float32))).resize((n, n), Image.Resampling.BILINEAR))
+    colour = numpy.stack([grow(colour[..., k]) for k in range(3)], axis=-1)
+    known = grow(known)[..., None]
+    return known * colour + (1 - known) * numpy.asarray(xp)
+
+
 def with_depth(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
                image=None, xp=None):
     return with_depth_colours(w, tile_lat, tile_lon, til_x, til_y,
@@ -308,7 +376,7 @@ def with_depth(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
 
 
 def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
-                       image=None, xp=None, ref3=None):
+                       image=None, xp=None, ref3=None, water3=None):
     """w (n x n fade weights, or None) where the sea is shallow enough to
     show its bottom also keeps the photo's colour (#187): the smaller of
     the two weights; None if both are None. Shallow by ETOPO or by the
@@ -320,11 +388,19 @@ def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
     PHOTO_LAT, and the colours to fade toward are its own on shallows (#293);
     beyond it the photo keeps its colour only where it has the reference's:
     clear water's test takes brown for clear too, and brown and black pieces
-    of photos stayed as dark straight lines in Cook Inlet (#299)."""
+    of photos stayed as dark straight lines in Cook Inlet (#299), and only
+    where the reference shows a clear shallow too (#302). water3: the
+    water around the texture if it is a big lake's: ETOPO has no depth there
+    and the reference's own colour is the lake's (#301)."""
     if not DEPTH.sea_depth_fade:
         return (w, xp)
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
-    d = DEPTH.depth_weights(tile_lat, tile_lon, lat, lon)
+    if water3 is not None and ref3 is not None and xp is not None:
+        return (numpy.ones((n, n), numpy.float32) if w is None else w,
+                lake_colours(water3, ref3, tile_lat, tile_lon, til_x, til_y,
+                             zoomlevel, xp))
+    d = (None if water3 is not None
+         else DEPTH.depth_weights(tile_lat, tile_lon, lat, lon))
     if image is None or xp is None:
         s = d
     else:
@@ -332,10 +408,11 @@ def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
             (n, n), Image.Resampling.BOX), dtype=numpy.float32)
         m_cell = _metres_per_cell(til_x, til_y, zoomlevel, n)
         if ref3 is not None:
+            trusted = DEPTH.photo_trusted_at(
+                GEO.gtile_to_wgs84(til_x + 8, til_y + 8, zoomlevel)[0])
             (keep, ref) = DEPTH.reference_weights(ref3, numpy.asarray(xp), d,
-                                                  m_cell)
-        if ref3 is not None and DEPTH.photo_trusted_at(
-                GEO.gtile_to_wgs84(til_x + 8, til_y + 8, zoomlevel)[0]):
+                                                  m_cell, not trusted)
+        if ref3 is not None and trusted:
             s = 1 - keep * DEPTH.photo_agrees(small, ref, m_cell)
             xp = keep[..., None] * ref + (1 - keep[..., None]) * xp
             return (s if w is None else numpy.minimum(w, s), xp)
@@ -345,7 +422,7 @@ def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
             lighter = numpy.zeros_like(lighter)
             clear = clear * DEPTH.not_mud(small, m_cell)
             if ref3 is not None:
-                clear = clear * DEPTH.photo_agrees(small, ref, m_cell)
+                clear = clear * keep * DEPTH.photo_agrees(small, ref, m_cell)
         s = DEPTH.shallow_weights(d, lighter, clear)
         xp = DEPTH.shallow_colours(small, xp, d, lighter, clear, m_cell)
     if s is None:
@@ -358,6 +435,7 @@ def _metres_per_cell(til_x, til_y, zoomlevel, n):
     return GEO.webmercator_pixel_size(lat_c, zoomlevel) * 16 * 256 / n
 
 
+LAKE_LIGHTER = 18.0  # lightness (Lab) over the lake's own: land, #301
 PREVIEW_MAX_DEPTH = 500.0  # the preview is asked only where ETOPO has a
 # depth under this below the texture (open ocean is deeper)
 PREVIEW_SHARE = 0.01  # shallow cells a preview needs for a mask
@@ -452,6 +530,11 @@ def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
         return None
     if water_map(tile.lat, tile.lon) is None:
         return None
+    if DEPTH.sea_depth_fade and big_lake(tile.lat, tile.lon, til_x, til_y,
+                                         zoomlevel):
+        # the whole lake in the reference's colour, no plain water in it
+        size = max(1, 4096 // 2 ** (zoomlevel - tile.mask_zl))
+        return Image.new("L", (size, size), 0)
     w = shore_fade(tile, til_x, til_y, zoomlevel, GRID)
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, GRID)
     d = DEPTH.depth_weights(tile.lat, tile.lon, lat, lon)
@@ -476,12 +559,14 @@ def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
 
 
 def blend_water_colour(image, mask, tile_lat, tile_lon, til_x, til_y,
-                       zoomlevel, srcs=None, fade=None, ref3=None):
+                       zoomlevel, srcs=None, fade=None, ref3=None,
+                       water3=None):
     """image (RGB, square) with its colour under the water faded into
     X-Plane's own water colour away from the shore (#173). mask: the
     texture's alpha mask (L, any size, 255 land, 0 water). fade: the
     weights from shore_fade, if any (#174); else they come from mask.
-    ref3: the colour reference around the texture, if any (#293, #299).
+    ref3: the colour reference around the texture, if any (#293, #299);
+    water3: _water3 if its water is a big lake (#301).
     Returns image unchanged if X-Plane's maps are not found."""
     wmap = water_map(tile_lat, tile_lon, srcs)
     if wmap is None:
@@ -499,7 +584,7 @@ def blend_water_colour(image, mask, tile_lat, tile_lon, til_x, til_y,
     (lat, lon) = _grid_latlon(til_x, til_y, zoomlevel, n)
     xp = map_colours(wmap, tile_lat, tile_lon, lat, lon)
     (w, xp) = with_depth_colours(w, tile_lat, tile_lon, til_x, til_y,
-                                 zoomlevel, n, image, xp, ref3)
+                                 zoomlevel, n, image, xp, ref3, water3)
     if w is None or not w.any():
         return image
     # Both at full size: the colours and the fade vary over tens of metres
