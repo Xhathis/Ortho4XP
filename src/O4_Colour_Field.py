@@ -60,6 +60,22 @@ PROTECT_RANGE = 25.0  # at PROTECT_L - PROTECT_RANGE and darker
 PROTECT_C = (12.0, 20.0)  # chroma: snow, ice and cloud to the first, ground
 # of its own colour from the second (corrected however light it is)
 
+# An ice cap is one white in the reference and a patchwork of tints in the
+# photos: green, red, purple, grey squares at Ilulissat, brown and lilac
+# columns at Narsarsuaq (2026-12-31, #297). Its blocks are brought to one
+# snow colour by a gain per channel, as an exposure would: rock, crevasses
+# and melt lakes keep their contrast to the ice.
+ICE_RGB = (240.0, 245.0, 249.0)
+ICE_REF = 248  # all channels: ice without detail in the reference
+ICE_SHARE = 0.95  # of a block's pixels
+ICE_WIDE = (0.5, 0.8)  # share of ice around (sigma ICE_WIDE_SIGMA blocks):
+ICE_WIDE_SIGMA = 3.0  # nothing below the first (a snow patch, a single firn
+# field), all from the second, blocks with a melt lake in the reference too
+ICE_MIN_L = 20.0  # darker blocks are something else
+ICE_MAX_C = 45.0  # more colour than that: a melt lake
+ICE_SIGMA = 0.7  # blocks
+ICE_ROCK = (0.35, 0.65)  # lightness against the ice around: rock keeps its own
+
 _M = numpy.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722],
                   [0.0193, 0.1192, 0.9505]], dtype=numpy.float32)
 _MI = numpy.array([[3.2406, -1.5372, -0.4986], [-0.9689, 1.8758, 0.0415],
@@ -154,6 +170,29 @@ def correction_blocks(bo, br):
     return out
 
 
+def ice_gain(bo, ice):
+    """(log gain (n, n, 3), strength (n, n), ice lightness (n, n)) that
+    brings the ice blocks to ICE_RGB, or None without ice. bo: own block
+    medians (Lab, NaN unknown); ice: share of each block that is white
+    without detail in the reference."""
+    known = numpy.isfinite(bo).all(axis=-1)
+    bo = numpy.where(known[..., None], bo, 0)
+    wide = _blur(ice.astype(numpy.float32), ICE_WIDE_SIGMA)
+    weight = (known & (ice >= ICE_SHARE) & (wide >= ICE_WIDE[0])
+              & (bo[..., 0] >= ICE_MIN_L)
+              & (numpy.hypot(bo[..., 1], bo[..., 2]) <= ICE_MAX_C)
+              ).astype(numpy.float32)
+    if not weight.any():
+        return None
+    gain = numpy.log(numpy.array(ICE_RGB, dtype=numpy.float32)
+                     / numpy.clip(from_lab(bo), 25, 255))
+    gain = numpy.stack([_fill(gain[..., k], weight, ICE_SIGMA)
+                        for k in range(3)], axis=-1)
+    strength = numpy.clip((wide - ICE_WIDE[0]) / (ICE_WIDE[1] - ICE_WIDE[0]),
+                          0, 1)
+    return gain, strength, _fill(bo[..., 0], weight, ICE_SIGMA)
+
+
 def _enlarge(a, size):
     return numpy.asarray(Image.fromarray(a.astype(numpy.float32), "F").resize(
         (size, size), Image.Resampling.BICUBIC))
@@ -165,7 +204,7 @@ def _stat_blocks(image):
         (STAT_PX, STAT_PX), Image.Resampling.BOX)))
 
 
-def apply(image, reference, neighbours=None):
+def apply(image, reference, neighbours=None, ice=False, share=(1, 1)):
     """image (RGB, square) with its colours toward reference's (an RGB
     image of the same ground, any size), or None if nothing could be
     compared. The correction is worked out at WORK_PX per pixel (bright
@@ -177,9 +216,11 @@ def apply(image, reference, neighbours=None):
     correction is worked out on all nine: neighbours then have the same
     one along their shared edge (#180 corrected on its own left steps of
     11-13 levels at texture borders, seen as straight lines on smooth
-    lake water, Langvatnet 2026-12-12)."""
+    lake water, Langvatnet 2026-12-12). ice: level ice caps too (#297).
+    share: how much of the correction the top and the bottom row take."""
     size = image.size[0]
     work_px = min(WORK_PX, size)
+    levelled = None
     if neighbours is None:
         ref = to_lab(reference.convert("RGB").resize(
             (STAT_PX, STAT_PX), Image.Resampling.BICUBIC))
@@ -198,17 +239,27 @@ def apply(image, reference, neighbours=None):
                 if im is not None:
                     bo[(dy + 1) * n:(dy + 2) * n,
                        (dx + 1) * n:(dx + 2) * n] = _stat_blocks(im)
-        br = block_medians(to_lab(reference.convert("RGB").resize(
-            (3 * STAT_PX, 3 * STAT_PX), Image.Resampling.BICUBIC)), 3 * n)
+        ref = numpy.asarray(reference.convert("RGB").resize(
+            (3 * STAT_PX, 3 * STAT_PX), Image.Resampling.BICUBIC))
+        br = block_medians(to_lab(ref), 3 * n)
         corr = correction_blocks(bo, br)
+        if ice:
+            s = STAT_PX // n
+            white = (ref.min(axis=2) >= ICE_REF).reshape(3 * n, s, 3 * n, s)
+            levelled = ice_gain(bo, white.mean(axis=(1, 3)))
         if corr is None:
-            return None
+            if levelled is None:
+                return None
+            corr = numpy.zeros_like(bo)
         # the texture's blocks and one of each neighbour around: the
         # enlargement at the edge runs toward the neighbour's own value
-        corr = corr[n - 1:2 * n + 1, n - 1:2 * n + 1]
         b = work_px // n
-        up = numpy.stack([_enlarge(corr[..., k], (n + 2) * b)[b:-b, b:-b]
-                          for k in range(3)], axis=-1)
+
+        def per_pixel(a):
+            return _enlarge(a[n - 1:2 * n + 1, n - 1:2 * n + 1],
+                            (n + 2) * b)[b:-b, b:-b]
+
+        up = numpy.stack([per_pixel(corr[..., k]) for k in range(3)], axis=-1)
     work_rgb = numpy.asarray(
         image.resize((work_px, work_px), Image.Resampling.BOX),
         dtype=numpy.float32)
@@ -218,7 +269,22 @@ def apply(image, reference, neighbours=None):
         numpy.clip((PROTECT_L - work[..., 0]) / PROTECT_RANGE, 0, 1),
         numpy.clip((chroma - PROTECT_C[0]) / (PROTECT_C[1] - PROTECT_C[0]),
                    0, 1))
+    if levelled is not None:
+        (gain, strength, ice_l) = levelled
+        strength = per_pixel(strength).clip(0, 1)
+        up = up * (1 - strength[..., None])
+        # a pixel much darker than the ice around it is rock or shadow
+        ratio = work[..., 0] / numpy.maximum(per_pixel(ice_l), 1)
+        strength = strength * numpy.clip(
+            (ratio - ICE_ROCK[0]) / (ICE_ROCK[1] - ICE_ROCK[0]), 0, 1)
+        gain = numpy.stack([per_pixel(gain[..., k]) for k in range(3)],
+                           axis=-1)
+        work = to_lab((work_rgb * numpy.exp(gain * strength[..., None]))
+                      .clip(0, 255))
     delta = from_lab(work + up * keep[..., None]) - work_rgb
+    if min(share) < 1:
+        delta *= numpy.linspace(share[0], share[1], work_px,
+                                dtype=numpy.float32)[:, None, None]
     out = numpy.asarray(image, dtype=numpy.float32)
     for k in range(3):
         d = delta[..., k] if work_px == size else _enlarge(delta[..., k], size)
@@ -525,6 +591,9 @@ def _normalised(a, weight, sigma):
                          for k in range(a.shape[-1])], axis=-1), bw)
 
 
+WATER_ICE = 225  # all channels: ice on the reference's lake (or the mask over
+# an ice sheet's edge), no water colour: such lakes were white in brown summer
+# land beside Greenland's ice (2026-12-31, #298)
 WATER_KNOWN = 0.05  # share of open water under the wide Gaussian from which
 # its colour counts; below, the photo stays (a braided river's channels, a
 # delta's edge: with no open water near, the average was nearly black and
@@ -547,6 +616,7 @@ def water_colour(ref3, water3, metres_per_px, inside=None):
     core = (_blur_image(m, SHORE_KEEP_M / m_px) > 0.75).astype(numpy.float32)
     if not core.any():
         core = (m > 0.5).astype(numpy.float32)
+    core = core * (ref.min(axis=2) < WATER_ICE)
     (fine, bf) = _normalised(ref, core, WATER_SIGMA_M / m_px)
     (wide, bw) = _normalised(ref, core, WATER_WIDE_M / m_px)
     # where even the wide average is unknown, all the water of the 3x3 (the

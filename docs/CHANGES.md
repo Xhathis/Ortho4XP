@@ -122,6 +122,11 @@ Settings marked *opt-in* are off by default.
 - `colour_field` also evens out pale photos of sand and forest, which stayed
   as light squares: more of the brightness is corrected, and only bright
   ground without colour (snow, ice, cloud) is left alone (#294).
+- In the far north `colour_field` compares with the 2016 edition of the
+  Sentinel-2 mosaic, as under Greenland's white mask: the 2023 one is
+  overexposed and green north of 74 N, and Ellesmere came out teal (#296).
+  Ice caps get one snow colour instead of green, red and purple squares
+  (#297), and lakes no longer turn white where the mosaic shows ice (#298).
 - `sea_seams` and the shore fade look at the sea and the shore on both
   sides of a tile border, so the two tiles' water meets without faint
   steps (#286).

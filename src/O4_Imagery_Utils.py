@@ -353,6 +353,16 @@ shared_imgs = {}
 # texture), kept on disk next to EOX's other imagery.
 colour_field = False
 COLOUR_REF = "EOX"
+# The 2023 mosaic is overexposed, green and full of spring snow north of
+# ~74.5 N (Ellesmere's brown land came out teal in blotches), and Greenland's
+# ice sheet is a flat white mask in it. The first edition (2016) shows both
+# in summer, up to 82.8 N where the satellite's cover ends (#296).
+COLOUR_REF_NORTH = "EOX16"
+NORTH_LAT = (71.0, 73.5)  # its share goes from 0 to 1 between these
+NORTH_END = (81.2, 82.0)  # no correction from the second on: blue shadows
+# near the end of the cover, white beyond; GL's photos there need none
+MASK_BOX = (59.0, 84.0, -75.0, -10.0)  # Greenland: lat, lat, lon, lon
+MASK_WHITE = 253  # all channels: the mask
 # #181: inland water (lakes, wide rivers) faded into the reference's water
 # colour away from the shore (O4_Colour_Field.lake_fade)
 lake_fade = False
@@ -4515,17 +4525,56 @@ def _fetch_reference(ref_zl, x, y, ref):
         if wait is None:
             _reference_down[0] = time.time() + REFERENCE_NO_WAIT
             return None
-        UI.vprint(1, f"   {COLOUR_REF} did not send a colour reference "
+        UI.vprint(1, f"   {ref.get('code', COLOUR_REF)} did not send a colour reference "
                   f"(ZL{ref_zl} {x} {y}), asking again in {wait} s.")
         if not _sleep_unless_stopped(wait):
             return None
 
 
 def colour_reference(tile, til_x_left, til_y_top, zoomlevel):
-    """COLOUR_REF's image of a texture's ground, or None. Its piece at
-    zoomlevel - 4 (or at its max_zl, cropped) is kept on disk: a texture
-    converted again (refresh, step 3 again) needs no download."""
-    ref = providers_dict.get(COLOUR_REF)
+    """The reference image of a texture's ground, or None: COLOUR_REF's, in
+    the far north and under Greenland's white mask COLOUR_REF_NORTH's
+    (#296). Worked out per pixel row, so that textures meet."""
+    if COLOUR_REF_NORTH not in providers_dict:
+        return _reference_piece(tile, til_x_left, til_y_top, zoomlevel,
+                                COLOUR_REF)
+    (lat1, lon0) = GEO.gtile_to_wgs84(til_x_left, til_y_top, zoomlevel)
+    (lat0, lon1) = GEO.gtile_to_wgs84(til_x_left + 16, til_y_top + 16,
+                                      zoomlevel)
+    if lat0 >= NORTH_LAT[1]:
+        return _reference_piece(tile, til_x_left, til_y_top, zoomlevel,
+                                COLOUR_REF_NORTH)
+    image = _reference_piece(tile, til_x_left, til_y_top, zoomlevel,
+                             COLOUR_REF)
+    if image is None:
+        return None
+    own = numpy.asarray(image.convert("RGB"), dtype=numpy.float32)
+    n = own.shape[0]
+    share = numpy.zeros((n, own.shape[1]), numpy.float32)
+    if (MASK_BOX[0] <= lat0 <= MASK_BOX[1]
+            and MASK_BOX[2] <= lon0 and lon1 <= MASK_BOX[3]):
+        share[own.min(axis=2) >= MASK_WHITE] = 1
+    lats = lat1 + (lat0 - lat1) * (numpy.arange(n) + 0.5) / n
+    north = numpy.clip((lats - NORTH_LAT[0]) / (NORTH_LAT[1] - NORTH_LAT[0]),
+                       0, 1)
+    share = numpy.maximum(share, north[:, None].astype(numpy.float32))
+    if not share.any():
+        return image
+    older = _reference_piece(tile, til_x_left, til_y_top, zoomlevel,
+                             COLOUR_REF_NORTH)
+    if older is None:
+        return None
+    older = numpy.asarray(older.convert("RGB").resize(
+        (own.shape[1], n)), dtype=numpy.float32)
+    out = own + (older - own) * share[..., None]
+    return Image.fromarray(out.clip(0, 255).round().astype(numpy.uint8))
+
+
+def _reference_piece(tile, til_x_left, til_y_top, zoomlevel, code):
+    """Reference provider code's image of a texture's ground, or None. Its
+    piece at zoomlevel - 4 (or at its max_zl, cropped) is kept on disk: a
+    texture converted again (refresh, step 3 again) needs no download."""
+    ref = providers_dict.get(code)
     if ref is None or zoomlevel < 4:
         return None
     ref_zl = min(zoomlevel - 4, int(ref.get("max_zl", zoomlevel - 4)))
@@ -4534,7 +4583,7 @@ def colour_reference(tile, til_x_left, til_y_top, zoomlevel):
     file_dir = FNAMES.jpeg_file_dir_from_attributes(tile.lat, tile.lon,
                                                     ref_zl, ref)
     path = os.path.join(file_dir, "ref_" + FNAMES.jpeg_file_name_from_attributes(
-        x, y, ref_zl, COLOUR_REF))
+        x, y, ref_zl, code))
     try:
         image = Image.open(path)
         image.load()
@@ -4751,12 +4800,19 @@ def _colour_field(tile, big_image, til_x_left, til_y_top, zoomlevel,
     """
     if not colour_field:
         return big_image
+    (top, _) = GEO.gtile_to_wgs84(til_x_left, til_y_top, zoomlevel)
+    (bottom, _) = GEO.gtile_to_wgs84(til_x_left, til_y_top + 16, zoomlevel)
+    if bottom >= NORTH_END[1]:
+        return big_image
+    share = [min(max((NORTH_END[1] - lat) / (NORTH_END[1] - NORTH_END[0]), 0),
+                 1) for lat in (top, bottom)]
     ref3 = colour_reference3(tile, til_x_left, til_y_top, zoomlevel,
                              "colour_field")
     neighbours = _neighbour_images(tile, til_x_left, til_y_top, zoomlevel,
                                    provider_code)
     alpha = big_image.getchannel("A") if big_image.mode == "RGBA" else None
-    out = CF.apply(big_image.convert("RGB"), ref3, neighbours)
+    out = CF.apply(big_image.convert("RGB"), ref3, neighbours, ice=True,
+                   share=share)
     if out is None:
         return big_image
     if alpha is not None:
