@@ -241,6 +241,21 @@ WINTER_PIECES = 8
 DRIFT_WHITE = 215
 DRIFT_GROUND = 90
 DRIFTS_MIN = 0.04
+# Small rectangles of such a capture (#304: 200 to 900 m, white or, in shade,
+# blue, in summer photos of +64-016 and +61-150) are off the piece grid, and
+# no block of snow_blocks: too little white in the pieces they touch. Their
+# edges are straight: BIT_RUN cells (128 x 128 a texture) or more from corner
+# to corner on average, clouds, drifts and snowfields 2.5 at most but for two
+# of 700 in 4,300 textures of 20 tiles. BIT_CELLS: the smallest, BIT_WHITE of
+# it white (blue alone is water or a field). Not among other snow (BIT_REST).
+BIT_CELLS = 12
+BIT_RUN = 3.0
+BIT_WHITE = 0.15
+# One that touches a drift is found as a rectangle in the group: BIT_SIDE
+# cells or more a side, clear of white all along its sides but one.
+BIT_SIDE = 3
+BIT_CLEAR = 0.7  # of its sides together
+BIT_REST = 0.05
 # A block of snow pieces there needs this many pieces and this much white.
 FLAT_BLOCK_MIN = 8
 FLAT_BLOCK_WHITE = 0.5
@@ -358,7 +373,7 @@ snow_region_lock = threading.Lock()
 # once (O4_Tile_Utils), so the first one's JPG is final when the second
 # looks. Raise IMAGERY_RULES with any change to what a JPG holds: older
 # JPGs are then not shared.
-IMAGERY_RULES = 303
+IMAGERY_RULES = 304
 # {tile coords: {file name: (neighbour coords, attrs)}}: this run's
 # textures taken from a neighbour; the snow regions count their choice but
 # never fetch them again.
@@ -2117,20 +2132,162 @@ def drift_share(image, reference):
                   & (ground < DRIFT_GROUND)).mean())
 
 
-def _snow_drifts(image, tile_coords, til_x, til_y, zoomlevel, fails):
-    """True if image has a late capture's snow drifts (#303, drift_share).
-    Without the reference False, noted in fails."""
+def _cell_groups(cells):
+    """The 4-connected groups of True cells: lists of (row, col)."""
+    left = {(int(r), int(c)) for (r, c) in zip(*numpy.nonzero(cells))}
+    out = []
+    while left:
+        todo = [left.pop()]
+        group = []
+        while todo:
+            (r, c) = todo.pop()
+            group.append((r, c))
+            for q in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+                if q in left:
+                    left.remove(q)
+                    todo.append(q)
+        out.append(group)
+    return out
+
+
+def straight_run(group):
+    """Mean length of the straight edges of a group of cells (row, col),
+    its holes filled: a square's side, 1 to 2 for a ragged shape."""
+    (rs, cs) = zip(*group)
+    (r0, c0) = (min(rs) - 1, min(cs) - 1)
+    shape = (max(rs) - r0 + 2, max(cs) - c0 + 2)
+    empty = numpy.ones(shape, bool)
+    for (r, c) in group:
+        empty[r - r0, c - c0] = False
+    a = numpy.ones(shape, numpy.int8)
+    for outside in _cell_groups(empty):
+        if (0, 0) in outside:
+            for q in outside:
+                a[q] = 0
+    edge = (a[1:] != a[:-1]).sum() + (a[:, 1:] != a[:, :-1]).sum()
+    four = a[:-1, :-1] + a[1:, :-1] + a[:-1, 1:] + a[1:, 1:]
+    corners = ((four == 1) | (four == 3)).sum() + 2 * (
+        (four == 2) & (a[:-1, :-1] == a[1:, 1:])).sum()
+    return float(edge / corners)
+
+
+def _largest_rectangle(a):
+    """(r0, r1, c0, c1) of the largest all True rectangle of a 2D bool
+    array with sides of BIT_SIDE or more, or None."""
+    best = (0, None)
+    height = numpy.zeros(a.shape[1], int)
+    for r in range(a.shape[0]):
+        height = numpy.where(a[r], height + 1, 0)
+        stack = []
+        for (c, h) in enumerate(list(height) + [0]):
+            start = c
+            while stack and stack[-1][1] >= h:
+                (start, top) = stack.pop()
+                if (min(top, c - start) >= BIT_SIDE
+                        and top * (c - start) > best[0]):
+                    best = (top * (c - start),
+                            (r - int(top) + 1, r + 1, start, c))
+            stack.append((start, h))
+    return best[1]
+
+
+def _clean_rectangles(group, n=128):
+    """The cells of a group (row, col of n x n) in rectangles whose sides
+    are clear of it, all but one (#304)."""
+    (rs, cs) = zip(*group)
+    (r0, c0) = (min(rs) - 1, min(cs) - 1)
+    a = numpy.zeros((max(rs) - r0 + 2, max(cs) - c0 + 2), bool)
+    for (r, c) in group:
+        a[r - r0, c - c0] = True
+    left = a.copy()
+    out = []
+    for _ in range(4):
+        box = _largest_rectangle(left)
+        if box is None or (box[1] - box[0]) * (box[3] - box[2]) < BIT_CELLS:
+            break
+        (y0, y1, x0, x1) = box
+        left[y0:y1, x0:x1] = False
+        # a side on the texture's edge tells nothing
+        sides = [1 - float(side.mean()) for (side, known) in (
+            (a[y0 - 1, x0:x1], y0 + r0 > 0), (a[y1, x0:x1], y1 + r0 < n),
+            (a[y0:y1, x0 - 1], x0 + c0 > 0), (a[y0:y1, x1], x1 + c0 < n))
+            if known]
+        if (len(sides) >= 2
+                and sum(s >= 0.95 for s in sides) >= max(2, len(sides) - 1)
+                and numpy.mean(sides) >= BIT_CLEAR):
+            out += [(y + r0, x + c0) for y in range(y0, y1)
+                    for x in range(x0, x1)]
+    return out
+
+
+def white_bits(image, reference):
+    """The small rectangles of a winter capture in a summer photo (#304): a
+    list of sets of the pieces (row, col of 16 x 16) they touch, adjacent
+    ones together. reference: a function returning the colour reference or
+    None, called only when there is such a rectangle."""
+    a = numpy.asarray(image.convert("RGB").resize(
+        (512, 512), Image.Resampling.BOX), dtype=numpy.float32)
+    (r, g, b) = (a[..., 0], a[..., 1], a[..., 2])
+    (mx, mn) = (a.max(axis=2), a.min(axis=2))
+
+    def cells(m):
+        return m.reshape(128, 4, 128, 4).mean(axis=(1, 3))
+
+    white = (mn > DRIFT_WHITE) & (mx - mn < 0.1 * mx)
+    shade = (b - r > 50) & (b >= g + 15) & (b > 110)
+    is_white = cells(white) >= 0.5
+    if is_white.sum() < BIT_CELLS * BIT_WHITE:
+        return []
+    snow = cells((mn > 170) & (mx - mn < 0.15 * mx))
+    found = []
+    filled = cells(white | shade)
+    # one half a cell off the grid loses its corners at 0.5, not at 0.8
+    for q in _cell_groups(filled >= 0.5) + _cell_groups(filled >= 0.8):
+        if len(q) >= BIT_CELLS and straight_run(q) < BIT_RUN:
+            q = _clean_rectangles(q)
+        if (len(q) >= BIT_CELLS
+                and numpy.mean([is_white[c] for c in q]) >= BIT_WHITE):
+            found.append(q)
+    ref = reference() if found else None
+    if ref is None:
+        return []
+    ground = cells(numpy.asarray(ref.convert("RGB").resize(
+        (512, 512), Image.Resampling.BILINEAR)).max(axis=2))
+    found = [q for q in found
+             if numpy.mean([ground[c] for c in q]) < DRIFT_GROUND]
+    bits = numpy.zeros((130, 130), bool)
+    for q in found:
+        for (y, x) in q:
+            # and the cells around, which its soft edge reaches
+            bits[y:y + 3, x:x + 3] = True
+    bits = bits[1:-1, 1:-1]
+    if not bits.any() or bits.all() or snow[~bits].mean() > BIT_REST:
+        return []
+    return [set(q) for q in _cell_groups(
+        bits.reshape(16, 8, 16, 8).any(axis=(1, 3)))]
+
+
+def _tile_reference(tile_coords, til_x, til_y, zoomlevel, fails):
+    """colour_reference for a tile's name; None without it, noted in
+    fails."""
     try:
         tile = SimpleNamespace(lat=int(tile_coords[:3]),
                                lon=int(tile_coords[3:]))
     except ValueError:
-        return False
+        return None
     reference = colour_reference(tile, til_x, til_y, zoomlevel)
-    if reference is None:
-        if COLOUR_REF in providers_dict and not UI.red_flag:
-            fails.add("snow_free")
-        return False
-    return drift_share(image, reference) >= DRIFTS_MIN
+    if (reference is None and COLOUR_REF in providers_dict
+            and not UI.red_flag):
+        fails.add("snow_free")
+    return reference
+
+
+def _snow_drifts(image, tile_coords, til_x, til_y, zoomlevel, fails):
+    """True if image has a late capture's snow drifts (#303, drift_share).
+    Without the reference False, noted in fails."""
+    reference = _tile_reference(tile_coords, til_x, til_y, zoomlevel, fails)
+    return (reference is not None
+            and drift_share(image, reference) >= DRIFTS_MIN)
 
 
 def flat_land(tile_coords, til_x, til_y, zoomlevel):
@@ -3001,12 +3158,14 @@ def _choice_piece(tilematrix, til_x, til_y, provider, http_session,
     return (ok, im)
 
 
-def _snow_free_pieces(big_image, tilbox, zoomlevel, provider, flat=False):
+def _snow_free_pieces(big_image, tilbox, zoomlevel, provider, flat=False,
+                      bits=()):
     """Replace the snow blocks of big_image (snow_blocks) by the pieces of
     the first imagery_fallback provider that has them all at this very
     level, with real detail and PIECE_SNOW_GAIN less snow, colour matched
     by ring_field on the pieces around the block (#179). flat: on flat
-    land, where a pale field or roof is no snow (#292). Returns
+    land, where a pale field or roof is no snow (#292). bits: the blocks
+    of white_bits, snow for certain (#304). Returns
     {code: number of pieces pasted}."""
     (x0, y0, x1, y1) = tilbox
     (nx, ny) = (x1 - x0, y1 - y0)
@@ -3026,13 +3185,22 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider, flat=False):
         return {}
     session = texture_session(4)
     try:
-        for (block, ring) in snow_blocks(grid):
+        sure = [(sorted(b), sorted(
+                    {(r + dr, c + dc) for (r, c) in b for dr in (-1, 0, 1)
+                     for dc in (-1, 0, 1)
+                     if 0 <= r + dr < ny and 0 <= c + dc < nx} - b), True)
+                for b in bits]
+        taken = set().union(*bits)
+        for (block, ring, bit) in sure + [
+                (b, r, False) for (b, r) in snow_blocks(grid)
+                if not taken & set(b)]:
             white = numpy.mean([white_g[q] for q in block])
-            if white < BLOCK_WHITE_MIN:
+            if white < BLOCK_WHITE_MIN and not bit:
                 continue
             # a piece of ZL16 or below (300 m) that white is no roof (#300)
-            if flat and not (winter is not None and white >= FLAT_BLOCK_WHITE
-                             and any(winter[q] for q in block)) and (
+            if flat and not bit and not (
+                    winter is not None and white >= FLAT_BLOCK_WHITE
+                    and any(winter[q] for q in block)) and (
                          len(block) < FLAT_BLOCK_MIN
                          or white < FLAT_BLOCK_WHITE
                          or numpy.mean([bare_ground(big_image.crop(
@@ -3073,7 +3241,9 @@ def _snow_free_pieces(big_image, tilbox, zoomlevel, provider, flat=False):
                 # the gain on the pieces taken
                 own_snow = tuple(float(numpy.mean([g[q] for q in got]))
                                  for g in (white_g, shade_g))
-                if winter_gain(own_snow, alt_snow):
+                if (alt_snow[0] <= min(BIT_REST, own_snow[0] / 2)
+                        and alt_snow[1] <= PIECE_SNOW_MIN if bit
+                        else winter_gain(own_snow, alt_snow)):
                     cands.append((sum(alt_snow), len(cands), alt, got))
             for (_, _, alt, got) in sorted(cands, key=lambda t: t[:2]):
                 if UI.red_flag:
@@ -3730,9 +3900,14 @@ def download_jpeg_ortho(
                 (_choice_state.fails, _choice_state.kind) = (
                     fails, "snow_free")
                 try:
+                    bits = ()
+                    if super_resol_factor == 1 and zoomlevel <= 16:
+                        bits = white_bits(big_image, lambda: _tile_reference(
+                            tile_coords, til_x_left, til_y_top, zoomlevel,
+                            fails))
                     used = _snow_free_pieces(big_image, tilbox_mod,
                                              zoomlevel + zoom_shift,
-                                             provider, flat)
+                                             provider, flat, bits)
                 finally:
                     _choice_state.fails = None
                 if used:
