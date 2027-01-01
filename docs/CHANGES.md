@@ -112,6 +112,9 @@ Settings marked *opt-in* are off by default.
   `sea_seams`, `remove_watermarks`. A winter capture whose snow lies in
   shade (blue) joins its snowy neighbours' provider even where that
   provider's bright roofs look like snow (#208).
+- `lake_fade`: ice on lakes in spring photos becomes water (#306);
+  `sea_depth_fade`: muddy shallows (Bangkok) keep one colour instead of
+  ragged blue patches (#305).
 - `lake_fade` across a tile border uses the lake's real shape on both
   sides, so both tiles fade it alike; the dark or pale straight edges in
   border lakes are gone (#284). Lakes across a border are judged flat on

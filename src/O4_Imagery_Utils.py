@@ -4745,8 +4745,11 @@ def _lake_fade(tile, big_image, til_x_left, til_y_top, zoomlevel):
             ref3.size[0], tile.lat, tile.lon, til_x_left - 16,
             til_y_top - 16, zoomlevel, 48)
         (colour, known) = CF.water_colour(ref3, water3, m_px, inside)
+        third = ref3.size[0] // 3
+        middle = ref3.crop((third, third, 2 * third, 2 * third))
         out = CF.lake_fade(out if out.mode == "RGB" else out.convert("RGB"),
-                           colour, water, m_px, margin=128, known=known)
+                           colour, water, m_px, margin=128, known=known,
+                           ref=middle)
     if out is not big_image and big_image.mode == "RGBA":
         out.putalpha(big_image.getchannel("A"))
     return out
