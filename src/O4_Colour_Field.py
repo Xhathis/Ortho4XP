@@ -455,6 +455,13 @@ KEEP_L = (18.0, 28.0)  # colour by these (L): sand bars and beaches inside
 # and cloud shadows are not that much lighter. At 10-18 sediment and
 # shallows at a delta's mouth stayed as light blotches floating in the
 # faded lake (+66+013, 2026-12-12); emerged sand bars are 25-40 lighter.
+# Ice in a spring photo is far lighter than any sand bar and stayed: white
+# lakes in green forest (+48-058, #306). It is this light and grey (CIE Lab),
+# and the reference's ground there as dark as the water (sand is not).
+LAKE_ICE_L = 45.0
+LAKE_ICE_C = 16.0
+LAKE_ICE_REF = 15.0  # lighter than the water, at most
+LAKE_ICE_SHORE_M = 15.0  # OSM's shore is this far off
 
 
 def _raster_px(lonlat, til_x_left, til_y_top, zoomlevel, scale):
@@ -693,13 +700,15 @@ def water_colour(ref3, water3, metres_per_px, inside=None):
             numpy.ascontiguousarray(known[third]))
 
 
-def lake_fade(image, colour, water, metres_per_px, margin=0, known=None):
+def lake_fade(image, colour, water, metres_per_px, margin=0, known=None,
+              ref=None):
     """image with its inland water (water: a float mask, square, 1 = water,
     with margin pixels of the ground around the texture on each side, so
     that the distance to the shore does not stop at the texture's border)
     faded into colour (water_colour's, any size; known: where it is known,
     the same size) away from the shore; image itself when no pixel is far
-    enough from the shore."""
+    enough from the shore. ref: the reference (RGB image) under the texture:
+    ice on water it shows open goes, up to the shore (#306)."""
     work = water.shape[0] - 2 * margin
     m_px = metres_per_px * image.size[0] / work  # metres per work pixel
     # distance from a straight shore d by the blurred mask: b = Phi(d / sig)
@@ -714,17 +723,32 @@ def lake_fade(image, colour, water, metres_per_px, margin=0, known=None):
     if known is not None:
         w *= numpy.asarray(Image.fromarray(known.astype(numpy.float32), "F")
                            .resize((work, work), Image.Resampling.BILINEAR))
-    if not w.any():
+    if not w.any() and ref is None:
         return image
     colour = numpy.stack([numpy.asarray(Image.fromarray(
         numpy.ascontiguousarray(colour[..., k]), "F").resize(
         (work, work), Image.Resampling.BICUBIC)) for k in range(3)], axis=-1)
     own = to_lab(numpy.asarray(image.convert("RGB").resize(
-        (work, work), Image.Resampling.BOX)))[..., 0]
-    lighter = own - to_lab(colour)[..., 0]
+        (work, work), Image.Resampling.BOX)))
+    grey = numpy.hypot(own[..., 1], own[..., 2]) <= LAKE_ICE_C
+    own = own[..., 0]
+    light = to_lab(colour)[..., 0]
+    lighter = own - light
     keep = numpy.clip((lighter - KEEP_L[0]) / (KEEP_L[1] - KEEP_L[0]), 0, 1)
     keep = numpy.clip(_blur_image(keep, KEEP_M / m_px) * 2, 0, 1)
     w *= 1 - keep
+    if ref is not None:
+        near = _blur_image(water, LAKE_ICE_SHORE_M / m_px)[
+            margin:margin + work, margin:margin + work] > 0.1
+        open_water = to_lab(numpy.asarray(ref.convert("RGB").resize(
+            (work, work), Image.Resampling.BICUBIC)))[..., 0]
+        ice = (near & grey & (own >= LAKE_ICE_L) & (light > 0)
+               & (open_water <= light + LAKE_ICE_REF))
+        if ice.any():
+            w = numpy.maximum(w, numpy.clip(2 * _blur_image(
+                ice.astype(numpy.float32), 1.0), 0, 1))
+    if not w.any():
+        return image
     size = image.size[0]
     if work != size:
         w = numpy.asarray(Image.fromarray(w, "F").resize(

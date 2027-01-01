@@ -108,6 +108,13 @@ REF_SIGMA_M = 60.0  # and, on top, for the decision where it is shallow
 # by ETOPO, 40-60 m in truth) is 12-23, the seagrass banks south of Nassau
 # 25-50. Not compared with X-Plane's colour: that left the banks in patches.
 REF_DARK_L = (20.0, 27.0)
+# Muddy water lies about that dark: the Gulf of Bangkok's (+13+100) fell on
+# either side from one km to the next, X-Plane's blue in ragged patches in
+# green (#305). It is greener than blue by 8 to 17 (none below, all above;
+# deep water -3 to -15), and no darker than this (luma; 17 to 25 there, 15
+# off Dubai, where it made dark spots).
+REF_MUD = (2.0, 8.0)
+REF_MUD_L = (13.0, 17.0)
 AGREE_LAB = (6.0, 15.0)  # the photo's distance from the reference (CIE Lab,
 AGREE_SIGMA_M = 100.0    # over this): its own detail is kept / is not
 LUMA = numpy.array([0.299, 0.587, 0.114], numpy.float32)
@@ -383,6 +390,11 @@ def reference_weights(ref3, xp, depth_w, metres_per_px, seen_only=False):
     if depth_w is not None and not seen_only:
         bright = _smooth(((wide @ LUMA)[inner] - REF_DARK_L[0])
                          / (REF_DARK_L[1] - REF_DARK_L[0]))
+        mud = _smooth(((wide[..., 1] - wide[..., 2])[inner] - REF_MUD[0])
+                      / (REF_MUD[1] - REF_MUD[0]))
+        mud *= _smooth(((wide @ LUMA)[inner] - REF_MUD_L[0])
+                       / (REF_MUD_L[1] - REF_MUD_L[0]))
+        bright = numpy.maximum(bright, mud)
         keep = numpy.maximum(keep, (1 - depth_w) * bright)
     return ((keep * clear[inner]).astype(numpy.float32), ref[inner])
 
