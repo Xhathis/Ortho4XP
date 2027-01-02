@@ -112,6 +112,11 @@ Settings marked *opt-in* are off by default.
   `sea_seams`, `remove_watermarks`. A winter capture whose snow lies in
   shade (blue) joins its snowy neighbours' provider even where that
   provider's bright roofs look like snow (#208).
+- `sea_depth_fade`: land textures with a sliver of sea at their edge no
+  longer get blue patches (#307); white sand, mud banks and green straits
+  keep their colour instead of navy patches (#308, #309).
+- `colour_field`: a texture from another capture is corrected on its own,
+  not mixed with its neighbours (#310).
 - `lake_fade`: ice on lakes in spring photos becomes water (#306);
   `sea_depth_fade`: muddy shallows (Bangkok) keep one colour instead of
   ragged blue patches (#305).
