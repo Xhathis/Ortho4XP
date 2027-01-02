@@ -86,6 +86,15 @@ ICE_MAX_C = 45.0  # more colour than that: a melt lake
 ICE_SIGMA = 0.7  # blocks
 ICE_ROCK = (0.35, 0.65)  # lightness against the ice around: rock keeps its own
 
+# The smoothing runs on into the neighbours only as far as the photo does:
+# where the difference to the reference jumps across a texture's edge (Lab,
+# median along it; wholly joined to the first, apart from the second) the
+# neighbour is another capture, and each side gets its own correction.
+# Mixed, a pale Arc@ texture among darker ones in Idaho kept a light rim and
+# darkened the ones around it (2027-01-02, #310).
+CAPTURE_JUMP = (10.0, 18.0)
+CONTENT_L_MOST = 60.0  # a texture's own tone, left out of CONTENT_L up to this
+
 _M = numpy.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722],
                   [0.0193, 0.1192, 0.9505]], dtype=numpy.float32)
 _MI = numpy.array([[3.2406, -1.5372, -0.4986], [-0.9689, 1.8758, 0.0415],
@@ -171,10 +180,11 @@ def correction(own_lab, ref_lab):
     return correction_blocks(block_medians(own_lab), block_medians(ref_lab))
 
 
-def correction_blocks(bo, br):
-    """correction from block medians (own, reference: (n, n, 3) Lab, any
-    n); own blocks that are NaN (a neighbour texture not on disk) are left
-    out like snow and filled from the ground around."""
+def _comparable(bo, br):
+    """(diff, weight): br - bo of block medians, and the blocks it means a
+    tint in (1), not snow, cloud, other ground or nothing known (0). Their
+    lightness is compared with BLOCKS x BLOCKS medians: a whole texture may
+    be far paler than the reference (#310)."""
     known = numpy.isfinite(bo).all(axis=-1)
     diff = numpy.where(known[..., None], br - bo, 0)
     bo = numpy.where(known[..., None], bo, 0)
@@ -182,12 +192,67 @@ def correction_blocks(bo, br):
     weight = (known & (~_white(bo) | pale) & ~_white(br)
               & (numpy.hypot(diff[..., 1], diff[..., 2])
                  <= numpy.where(pale, SAND_C, CONTENT_C))
-              & (numpy.abs(diff[..., 0]) <= CONTENT_L)).astype(numpy.float32)
+              )
+    n = BLOCKS
+    for r in range(0, bo.shape[0], n):
+        for c in range(0, bo.shape[1], n):
+            part = (slice(r, r + n), slice(c, c + n))
+            d = diff[part][..., 0]
+            tone = float(numpy.median(d[weight[part]])) if (
+                weight[part].mean() >= 0.5) else 0.0
+            weight[part] &= ((numpy.abs(d - tone) <= CONTENT_L)
+                             & (numpy.abs(d) <= (CONTENT_L_MOST if tone
+                                                 else CONTENT_L)))
+    return diff, weight.astype(numpy.float32)
+
+
+def joined(diff, weight):
+    """(3, 3) in 0..1: how far each of the nine textures (3 BLOCKS a side)
+    goes on from the middle one, by the jump of diff across their shared edge
+    (CAPTURE_JUMP); a corner one as far as the two beside it. The same from
+    both sides of an edge."""
+    n = BLOCKS
+    out = numpy.ones((3, 3), numpy.float32)
+    edges = {(0, 1): ((n, slice(n, 2 * n)), (n - 1, slice(n, 2 * n))),
+             (2, 1): ((2 * n - 1, slice(n, 2 * n)), (2 * n, slice(n, 2 * n))),
+             (1, 0): ((slice(n, 2 * n), n), (slice(n, 2 * n), n - 1)),
+             (1, 2): ((slice(n, 2 * n), 2 * n - 1), (slice(n, 2 * n), 2 * n))}
+    for (place, (own, other)) in edges.items():
+        ok = (weight[own] > 0) & (weight[other] > 0)
+        if ok.sum() < n // 4:
+            continue
+        jump = numpy.median((diff[own] - diff[other])[ok], axis=0)
+        t = numpy.clip((numpy.sqrt((jump * jump).sum()) - CAPTURE_JUMP[0])
+                       / (CAPTURE_JUMP[1] - CAPTURE_JUMP[0]), 0, 1)
+        out[place] = 1 - t * t * (3 - 2 * t)
+    for (r, c) in ((0, 0), (0, 2), (2, 0), (2, 2)):
+        out[r, c] = min(out[r, 1], out[1, c])
+    return out
+
+
+def correction_blocks(bo, br):
+    """correction from block medians (own, reference: (n, n, 3) Lab, any
+    n); own blocks that are NaN (a neighbour texture not on disk) are left
+    out like snow and filled from the ground around."""
+    (diff, weight) = _comparable(bo, br)
+    share = LIGHT_SHARE + (1 - LIGHT_SHARE) * sand(br)
+    tone = 0.0
+    if weight.shape == (3 * BLOCKS, 3 * BLOCKS):
+        near = joined(diff, weight)
+        n = BLOCKS
+        own = weight[n:2 * n, n:2 * n] > 0
+        if own.any():
+            # a capture of its own takes its whole tone: a fifth of 32 L left
+            # was still a square
+            apart = 1 - float(near[[0, 2, 1, 1], [1, 1, 0, 2]].mean())
+            tone = apart * float(numpy.median(
+                diff[n:2 * n, n:2 * n, 0][own]))
+            weight = weight * numpy.kron(near, numpy.ones((n, n),
+                                                          numpy.float32))
     if not weight.any():
         return None
     out = numpy.stack([
-        _fill(diff[..., 0], weight, LIGHT_SIGMA)
-        * (LIGHT_SHARE + (1 - LIGHT_SHARE) * sand(br)),
+        _fill(diff[..., 0], weight, LIGHT_SIGMA) * share + tone * (1 - share),
         _fill(diff[..., 1], weight, COLOUR_SIGMA),
         _fill(diff[..., 2], weight, COLOUR_SIGMA)], axis=-1)
     return out

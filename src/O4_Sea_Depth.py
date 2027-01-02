@@ -115,6 +115,24 @@ REF_DARK_L = (20.0, 27.0)
 # off Dubai, where it made dark spots).
 REF_MUD = (2.0, 8.0)
 REF_MUD_L = (13.0, 17.0)
+# Green water this light is no open sea, however deep ETOPO has it: the
+# straits at Singapore (30 to 60 m; luma 32 to 65, green - blue -2 to 15)
+# were navy patches in teal (#309). Deep sea has -11 to -14, Bangkok's -3 to -7.
+REF_GREEN = (-6.0, 0.0)
+REF_GREEN_L = (24.0, 32.0)
+# Bright bottoms have no clear water's saturation: mud banks (greener than
+# blue by this, Surabaya) and white sand just under water (luma in the
+# reference and in the photo: a cloud is in one of them only; Tarawa) were
+# navy beside the land (#308). Mud only where ETOPO has it shallow.
+MUD_BANK = (0.0, 8.0)
+WHITE_SAND_L = (110.0, 150.0)
+# Water the reference shows even (standard deviation of its luma over this
+# far: mud 1 to 2, reefs 4 to 13) takes its colour alone: a photo has nothing
+# to add there but its pieces' straight edges (Singapore, Surabaya, #309).
+EVEN_SIGMA_M = 150.0
+EVEN_L = (1.5, 3.0)
+EVEN_BRIGHT_L = (70.0, 100.0)  # a sand bank this light keeps the photo's
+# ripples, however even the reference has it
 AGREE_LAB = (6.0, 15.0)  # the photo's distance from the reference (CIE Lab,
 AGREE_SIGMA_M = 100.0    # over this): its own detail is kept / is not
 LUMA = numpy.array([0.299, 0.587, 0.114], numpy.float32)
@@ -367,6 +385,41 @@ def shallow_weights(depth_w, lighter, clear):
     return (1 - keep * clear).astype(numpy.float32)
 
 
+def structure(ref3, n, metres_per_px):
+    """(n, n) in 0..1: how far the reference (3 x 3, as in reference_weights)
+    shows a bottom with a pattern of its own there (EVEN_L), or 0: even water."""
+    from PIL import Image
+    m = min(n, int(math.ceil(3 * (REF_COLOUR_M + EVEN_SIGMA_M)
+                             / metres_per_px)) + 2)
+    light = numpy.asarray(ref3.convert("RGB").resize(
+        (3 * n, 3 * n), Image.Resampling.BICUBIC).crop(
+            (n - m, n - m, 2 * n + m, 2 * n + m)), numpy.float32) @ LUMA
+    light = _gauss(light, REF_COLOUR_M / metres_per_px)
+    sigma = EVEN_SIGMA_M / metres_per_px
+    mean = _gauss(light, sigma)
+    var = _gauss(light * light, sigma) - mean * mean
+    sd = numpy.sqrt(numpy.maximum(var, 0))[m:m + n, m:m + n]
+    bright = mean[m:m + n, m:m + n] - EVEN_BRIGHT_L[0]
+    return numpy.maximum(
+        _smooth((sd - EVEN_L[0]) / (EVEN_L[1] - EVEN_L[0])),
+        _smooth(bright / (EVEN_BRIGHT_L[1] - EVEN_BRIGHT_L[0]))).astype(
+            numpy.float32)
+
+
+def white_sand(rgb, ref, metres_per_px):
+    """(n, n) in 0..1: as light as dry sand in the photo and in the
+    reference's colour ref (#308), whatever ETOPO says: it has parts of
+    Tarawa's sand flats deep."""
+    photo = _gauss(rgb, REF_COLOUR_M / metres_per_px) @ LUMA
+    t = numpy.minimum(photo, ref @ LUMA)
+    # bright turquoise is water, the reference's (the Bahamas' banks)
+    (mx, mn) = (ref.max(axis=-1), ref.min(axis=-1))
+    grey = 1 - _smooth(((mx - mn) / numpy.maximum(mx, 1.0) - CLEAR_SAT[0])
+                       / (CLEAR_SAT[1] - CLEAR_SAT[0]))
+    return (grey * _smooth((t - WHITE_SAND_L[0]) / (
+        WHITE_SAND_L[1] - WHITE_SAND_L[0]))).astype(numpy.float32)
+
+
 def reference_weights(ref3, xp, depth_w, metres_per_px, seen_only=False):
     """(keep, colour) on the n x n grid of xp: where the sea shows its
     bottom by the reference (0..1) and the reference's colour there. ref3:
@@ -396,6 +449,15 @@ def reference_weights(ref3, xp, depth_w, metres_per_px, seen_only=False):
                        / (REF_MUD_L[1] - REF_MUD_L[0]))
         bright = numpy.maximum(bright, mud)
         keep = numpy.maximum(keep, (1 - depth_w) * bright)
+        hue = (wide[..., 1] - wide[..., 2])[inner]
+        light = (wide @ LUMA)[inner]
+        keep = numpy.maximum(keep, _smooth(
+            (hue - REF_GREEN[0]) / (REF_GREEN[1] - REF_GREEN[0])) * _smooth(
+                (light - REF_GREEN_L[0]) / (REF_GREEN_L[1] - REF_GREEN_L[0])))
+        bank = (1 - depth_w) * _smooth(
+            (hue - MUD_BANK[0]) / (MUD_BANK[1] - MUD_BANK[0]))
+        return ((keep * numpy.maximum(clear[inner], bank)).astype(
+            numpy.float32), ref[inner])
     return ((keep * clear[inner]).astype(numpy.float32), ref[inner])
 
 

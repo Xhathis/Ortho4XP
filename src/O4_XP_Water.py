@@ -413,7 +413,10 @@ def with_depth_colours(w, tile_lat, tile_lon, til_x, til_y, zoomlevel, n,
             (keep, ref) = DEPTH.reference_weights(ref3, numpy.asarray(xp), d,
                                                   m_cell, not trusted)
         if ref3 is not None and trusted:
-            s = 1 - keep * DEPTH.photo_agrees(small, ref, m_cell)
+            s = 1 - numpy.maximum(
+                keep * DEPTH.photo_agrees(small, ref, m_cell)
+                * DEPTH.structure(ref3, n, m_cell),
+                DEPTH.white_sand(small, ref, m_cell))
             xp = keep[..., None] * ref + (1 - keep[..., None]) * xp
             return (s if w is None else numpy.minimum(w, s), xp)
         (lighter, clear) = DEPTH.photo_weights(small, xp, m_cell)
@@ -518,6 +521,22 @@ def _preview_shallow(tile, til_x, til_y, zoomlevel, provider_code, w):
     return _seen_beyond(DEPTH.shallow_weights(None, lighter, clear), w, n)
 
 
+def land_texture(tile_lat, tile_lon, til_x, til_y, zoomlevel, size=128):
+    """True if most of the texture, within the tile, is land by the step 3
+    mesh. Without a mask it is no sea then: six sea triangles centimetres
+    wide at its edge made a texture of the Azores' hills an all-water one,
+    with X-Plane's blue where the reference has clouds (#307)."""
+    tris = CF.all_water.get(FNAMES.short_latlon(tile_lat, tile_lon))
+    if tris is None:
+        return False
+    (i0, i1, j0, j1) = CF.tile_box(size, tile_lat, tile_lon, til_x, til_y,
+                                   zoomlevel, 16)
+    if i1 <= i0 or j1 <= j0:
+        return False
+    water = CF.water_raster(tris, til_x, til_y, zoomlevel, size)
+    return water is None or float(water[j0:j1, i0:i1].mean()) < 0.5
+
+
 def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
     """For a texture with sea triangles and no mask of its own: an
     all-water mask (L, as MASK.needs_mask's) if the photo's water near a
@@ -529,6 +548,8 @@ def fade_only_mask(tile, til_x, til_y, zoomlevel, *args):
             or not getattr(tile, "imprint_masks_to_dds", False)):
         return None
     if water_map(tile.lat, tile.lon) is None:
+        return None
+    if land_texture(tile.lat, tile.lon, til_x, til_y, zoomlevel):
         return None
     if DEPTH.sea_depth_fade and big_lake(tile.lat, tile.lon, til_x, til_y,
                                          zoomlevel):
